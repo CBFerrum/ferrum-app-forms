@@ -3,13 +3,12 @@
 //! by answer (an invalid one is dropped, files are never kept), it expires after Forms Settings' days, and it goes when
 //! the response is sent. Two tabs saving one draft are told apart by its revision.
 
-use crate::answers::{self, zone};
+use crate::answers;
 use crate::form::FormView;
 use crate::model::MAX_QUESTIONS;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{Duration, Utc};
-use ferrum_domain::util::s;
 use ferrum_kernel::messages::{self, Message, Recipient};
 use ferrum_kernel::{Ctx, Doc, Error, Kernel, Result, Tx};
 use rand::Rng;
@@ -180,31 +179,4 @@ mod tests {
         assert!(Resume::read("short").is_none() && Resume::read(&"A".repeat(64)).is_none());
         assert!(same("ab", "ab") && !same("ab", "ac") && !same("ab", "abc"));
     }
-}
-
-// (to merge above the tests module)
-/// Mails the link to finish to `email`, at most once a day per address and form (the autoresponse's throttle, under
-/// its own name), in `tx`. Whether it went.
-pub async fn mail_link(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, email: &str, resume: &str, key: &[u8], days: i64) -> Result<bool> {
-    let fresh = sqlx::query(
-        "insert into forms_autoresponse (tenant_id, form_id, address_hash) values ($1, $2, $3) \
-         on conflict (tenant_id, form_id, address_hash) do update set sent_at = now() \
-         where forms_autoresponse.sent_at < now() - interval '1 day'",
-    )
-    .bind(sys.tenant)
-    .bind(form.id)
-    .bind(crate::token::address_hash(key, form.id, &format!("resume:{email}")))
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
-    if fresh == 0 {
-        return Ok(false);
-    }
-    let mut values = Map::new();
-    values.insert("form_title".into(), json!(form.title));
-    values.insert("link".into(), json!(format!("{}?resume={resume}", crate::site::public_path(sys, form))));
-    values.insert("expires_on".into(), json!((Utc::now() + Duration::days(days)).date_naive().to_string()));
-    let m = Message { template: "forms.resume_link".into(), to: vec![Recipient::address(email)], values, secret: vec!["link".into()], ..Default::default() };
-    messages::send(k, tx, sys, &m).await?;
-    Ok(true)
 }
