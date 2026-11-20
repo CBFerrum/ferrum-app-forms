@@ -62,6 +62,8 @@ pub struct Incoming<'a> {
     pub signed: Vec<String>,
     /// The key of the senders' address hashes (`keys::HASHES`), where there is an address to hash.
     pub hashes: Option<&'a [u8]>,
+    /// The resume token of the draft these answers finish: it is deleted with the response, in one transaction.
+    pub draft: Option<&'a str>,
 }
 
 /// A checked response, ready to write.
@@ -72,6 +74,7 @@ struct Prepared {
     /// An anonymous form's session: a replay is told apart by a claim on it, never by a value on the response.
     session_claim: Option<String>,
     spam: bool,
+    draft: Option<String>,
 }
 
 enum Written {
@@ -149,7 +152,7 @@ fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<U
     }
     let doc = doc.as_object().cloned().ok_or_else(|| Error::internal("response is not an object"))?;
     let session_claim = inc.session.filter(|_| !keep).map(|sess| format!("session:{}", sess.id()));
-    Ok(Prepared { doc, uploads: sub.uploads, claim, session_claim, spam })
+    Ok(Prepared { doc, uploads: sub.uploads, claim, session_claim, spam, draft: inc.draft.filter(|_| !spam).map(str::to_string) })
 }
 
 /// The response of a form session, if one was already written.
@@ -302,6 +305,10 @@ async fn write(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, p: &Prepared
         .execute(&mut **tx)
         .await?;
     }
+    // The answers were sent: the draft they finished goes with them, or never.
+    if let Some(token) = &p.draft {
+        crate::draft::spend(k, sys, tx, form.id, token).await?;
+    }
     if let Some((n, limit)) = count
         && n + 1 >= limit
     {
@@ -398,6 +405,7 @@ pub async fn enter(
         hidden: Map::new(),
         signed: Vec::new(),
         hashes: None,
+        draft: None,
     };
     let p = prepare(form, &inc, sub, Utc::now(), zone(&ctx.schema.timezone))?;
     let files = store_files(k, &sys, &p.uploads).await?;
@@ -905,6 +913,7 @@ mod tests {
             hidden,
             signed: Vec::new(),
             hashes: Some(&[1; 32]),
+            draft: None,
         }
     }
 

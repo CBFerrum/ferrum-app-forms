@@ -12,11 +12,13 @@ use crate::form::FormView;
 use crate::keys;
 use crate::model::Kind;
 use crate::response::{self, Incoming, Respondent, Source};
+use crate::{draft, revise};
 use crate::token::{self, Session, SessionError};
 use async_trait::async_trait;
 use chrono::Utc;
 use ferrum_domain::reports::read_tx;
-use ferrum_kernel::{Ctx, Error, Kernel, Result, Site, SiteRequest, SiteResponse, Tx};
+use ferrum_kernel::notify::Audience;
+use ferrum_kernel::{Ctx, Doc, Error, Kernel, Result, Site, SiteRequest, SiteResponse, Tx};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -87,6 +89,11 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
         None => None,
     };
     let mut tx = k.db.tenant_tx(sys.tenant).await?;
+    // Answers kept on the server for this respondent, by the link they were given (not on anonymous forms).
+    let resumed = match query(req, "resume") {
+        Some(t) if saves(&form) => Some(draft::load(k, sys, &mut tx, &form, t).await?),
+        _ => None,
+    };
     if let Some(limit) = form.response_limit {
         let n: i64 = sqlx::query_scalar("select count(*) from e_form_response where tenant_id = $1 and form = $2 and status <> 'Spam'")
             .bind(sys.tenant)
@@ -103,6 +110,11 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
     let signed = signed.filter(|_| !form.anonymous);
     let hidden_keys = if form.anonymous { vec![] } else { form.hidden_keys() };
     let mut hidden = crate::form::hidden_values(&hidden_keys, &req.query);
+    // A draft kept the link's values it was started with; the link now opened wins over them.
+    let kept = resumed.as_ref().and_then(|d| d.get("hidden")).and_then(Value::as_object).map(|m| crate::form::hidden_values(&hidden_keys, m)).unwrap_or_default();
+    for (key, v) in kept {
+        hidden.entry(key).or_insert(v);
+    }
     let mut prefill = Map::new();
     for q in form.def.questions.iter().filter(|q| q.allow_prefill && !form.anonymous) {
         let Some(raw) = query(req, &q.key) else { continue };
@@ -148,9 +160,10 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
         Some((id, ws)) => k.brand_by_id(sys.tenant, id).await?.map(|b| b.boot(&ws)),
         None => None,
     };
+    let draft = resumed.as_ref().map(|d| json!({"token": query(req, "resume"), "answers": d.get("answers"), "page": d.get("page"), "revision": d.get("revision")}));
     Ok(
         json!({"form": form.public(), "token": token::session_token(sessions.bytes(), sessions.version(), form.id, session), "prefill": prefill, "hidden": hidden,
-              "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand}),
+              "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand, "draft": draft}),
     )
 }
 
@@ -214,11 +227,144 @@ async fn submit(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<
         hidden,
         signed,
         hashes: Some(hashes.bytes()),
+        draft: b.get("draft").and_then(Value::as_str).filter(|_| saves(&form)),
     };
     let (resp, replayed) = response::submit(k, sys, &form, inc).await?;
     // A quiz's result link, signed outside any transaction.
     let results = if form.quiz { Some(keys::current(k, sys.tenant, keys::RESULTS).await?) } else { None };
-    Ok((if replayed { 200 } else { 201 }, response::receipt(&form, resp.as_ref(), replayed, results.as_ref())))
+    let mut out = response::receipt(&form, resp.as_ref(), replayed, results.as_ref());
+    // The link to change the response, when the form allows it: signed outside any transaction, shown once.
+    if let Some(rid) = resp.as_ref().filter(|_| edits(&form)).and_then(|r| ferrum_domain::util::id(r, "id")) {
+        let key = keys::current(k, sys.tenant, keys::EDITS).await?;
+        out["edit_token"] = json!(token::edit_token(key.bytes(), key.version(), rid, Utc::now().timestamp()));
+    }
+    Ok((if replayed { 200 } else { 201 }, out))
+}
+
+/// Whether respondents may keep unfinished answers on the server: the form allows it and is not anonymous (a draft
+/// holds what someone typed, under a link only they have, which an anonymous form has no business keeping).
+pub(crate) fn saves(form: &FormView) -> bool {
+    form.flag("allow_save") && !form.anonymous
+}
+
+/// Whether respondents may change a response by its link.
+pub(crate) fn edits(form: &FormView) -> bool {
+    !form.anonymous && matches!(form.text("allow_edit"), Some("Until Closed" | "For Days"))
+}
+
+/// Where a form's page is for someone reading a mail: `rest` (a query) after the form's own address, through the
+/// workspace's link host when it has one. Made outside any transaction.
+pub(crate) async fn page_link(k: &Kernel, tenant: Uuid, form_slug: &str, rest: &str) -> Result<String> {
+    let (workspace, ..) = k.workspace_brief(tenant).await?;
+    let path = format!("/forms/f/{workspace}/{form_slug}{rest}");
+    Ok(k.person_link(tenant, Audience::Staff, &path).await.unwrap_or(path))
+}
+
+/// Responses (or drafts) of one bucket from one network address this hour, counted by an upsert so that concurrent
+/// requests are all counted.
+async fn rate(tx: &mut Tx, sys: &Ctx, form: &FormView, bucket: &str) -> Result<i64> {
+    let sent: i32 = sqlx::query_scalar(
+        "insert into forms_rate (tenant_id, form_id, ip_hash, hour, sent) values ($1, $2, $3, date_trunc('hour', now()), 1) \
+         on conflict (tenant_id, form_id, ip_hash, hour) do update set sent = forms_rate.sent + 1 returning sent",
+    )
+    .bind(sys.tenant)
+    .bind(form.id)
+    .bind(bucket)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(i64::from(sent))
+}
+
+/// `PUT /f/{slug}/draft` `{token, draft?, revision?, answers, page?, hidden?, email?}`: keeps a respondent's unfinished
+/// answers (the form allows it), answering the link's token the first time. Each answer is checked alone and an invalid
+/// one is dropped; files are never kept.
+async fn save_draft(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<Value> {
+    let form = {
+        let mut tx = k.db.tenant_tx(sys.tenant).await?;
+        let form = by_slug(k, sys, &mut tx, slug, req.user.is_some()).await?;
+        tx.commit().await?;
+        form
+    };
+    form.accepting(Utc::now())?;
+    if !saves(&form) {
+        return Err(Error::NotFound("endpoint".into()));
+    }
+    let b = body(req, MAX_JSON)?;
+    let raw_token = b.get("token").and_then(Value::as_str).unwrap_or_default();
+    let invalid = || Error::field("token", "reload the form: send the token you received with it");
+    let session = token::checked_session(k, sys.tenant, form.id, raw_token).await?.ok_or_else(invalid)?;
+    if token::session_age(&session, Utc::now().timestamp()).is_err() {
+        return Err(Error::field("token", "this page was open too long: reload the form"));
+    }
+    let raw = match b.get("answers") {
+        Some(Value::Object(m)) => m.clone(),
+        _ => Map::new(),
+    };
+    let answers = draft::kept_answers(&form, &raw, zone(&sys.schema.timezone));
+    let hidden_keys = form.hidden_keys();
+    let hidden = match b.get("hidden") {
+        Some(Value::Object(m)) => crate::form::hidden_values(&hidden_keys, m),
+        _ => Map::new(),
+    };
+    let email = match b.get("email") {
+        None | Some(Value::Null) => None,
+        Some(v) => answers::email(v).map_err(|m| Error::field("email", m))?,
+    };
+    let hashes = keys::current(k, sys.tenant, keys::HASHES).await?;
+    // The page's address is made before the transaction; the token joins it where it is known.
+    let link = match &email {
+        Some(_) => Some(page_link(k, sys.tenant, &form.slug, "?resume=").await?),
+        None => None,
+    };
+    let mut tx = k.db.tenant_tx(sys.tenant).await?;
+    let limit = settings_int(&mut tx, sys, "drafts_per_hour", 20).await?;
+    if limit > 0 && rate(&mut tx, sys, &form, &format!("draft:{}", token::ip_hash(hashes.bytes(), &req.client_ip))).await? > limit {
+        tx.commit().await?;
+        return Err(Error::TooManyRequests("too many saves from your network: try again in an hour".into()));
+    }
+    let days = settings_int(&mut tx, sys, "draft_days", 30).await?;
+    let mut doc = Doc::new();
+    doc.insert("answers".into(), Value::Object(answers));
+    doc.insert("hidden".into(), if hidden.is_empty() { Value::Null } else { Value::Object(hidden) });
+    doc.insert("page".into(), json!(b.get("page").and_then(Value::as_str).map(|p| p.chars().take(40).collect::<String>())));
+    doc.insert("respondent_user".into(), json!(req.user.as_ref().map(|u| u.user.to_string())));
+    doc.insert("email".into(), json!(email));
+    let revision = b.get("revision").and_then(Value::as_i64).unwrap_or(0);
+    let saved = draft::save(k, sys, &mut tx, &form, b.get("draft").and_then(Value::as_str), revision, doc, days).await?;
+    let mut mailed = false;
+    if let (Some(e), Some(resume), Some(link)) = (&email, &saved.resume, link) {
+        mailed = draft::mail_link(k, sys, &mut tx, &form, e, format!("{link}{resume}"), hashes.bytes(), days).await?;
+    }
+    tx.commit().await?;
+    Ok(json!({"draft": saved.resume, "revision": saved.revision, "mailed": mailed}))
+}
+
+/// `GET /f/{slug}/edit/{token}` and `PUT` with `{revision, answers}`: a respondent changes the response the link names.
+async fn edit(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str, raw_token: &str) -> Result<Value> {
+    let form = {
+        let mut tx = k.db.tenant_tx(sys.tenant).await?;
+        let form = by_slug(k, sys, &mut tx, slug, req.user.is_some()).await?;
+        tx.commit().await?;
+        form
+    };
+    let gone = || Error::NotFound("this link has expired".into());
+    if !edits(&form) {
+        return Err(gone());
+    }
+    let rid = token::checked_edit(k, sys.tenant, raw_token).await?.ok_or_else(gone)?;
+    let resp = revise::open(k, sys, &form, rid).await?;
+    if req.method != "PUT" {
+        return Ok(json!({"form": form.public(), "response": revise::view(&resp)}));
+    }
+    let b = body(req, MAX_JSON)?;
+    let raw = match b.get("answers") {
+        Some(Value::Object(m)) => m.clone(),
+        _ => return Err(Error::field("answers", "send the answers as an object of question key → answer")),
+    };
+    let revision = b.get("revision").and_then(Value::as_i64).ok_or_else(|| Error::field("revision", "send the revision you opened"))?;
+    let saved = revise::revise(k, sys, &form, rid, revision, &raw).await?;
+    let record_kept = saved.get("record_id").is_some_and(|v| !v.is_null());
+    Ok(json!({"status": "changed", "revision": saved.get("revision"), "record_unchanged": record_kept}))
 }
 
 /// A whole-number setting of Forms Settings, its default until the record is saved.
@@ -354,6 +500,8 @@ impl Site for FormsSite {
                 let (status, v) = submit(k, &sys, &req, slug).await?;
                 Ok(json_response(status, &v))
             }
+            ("PUT", ["f", slug, "draft"]) => Ok(json_response(200, &save_draft(k, &sys, &req, slug).await?)),
+            ("GET" | "PUT", ["f", slug, "edit", token]) => Ok(json_response(200, &edit(k, &sys, &req, slug, token).await?)),
             ("GET", ["results", token]) => Ok(json_response(200, &result(k, &sys, token).await?)),
             ("GET", ["forms", form, rest @ ..]) => match &req.user {
                 Some(user) => owner(k, user, &req, uuid(form, "form")?, rest).await,

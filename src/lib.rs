@@ -13,6 +13,7 @@
 
 mod analytics;
 mod answers;
+mod draft;
 mod files;
 mod form;
 pub mod guard;
@@ -23,6 +24,7 @@ mod model;
 mod pipe;
 mod reports;
 mod response;
+mod revise;
 mod site;
 mod template;
 mod token;

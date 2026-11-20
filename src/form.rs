@@ -124,6 +124,7 @@ impl FormView {
             "kind": self.text("kind").unwrap_or("Form"),
             "access": if self.internal { "Internal" } else { "Public" },
             "anonymous": self.anonymous,
+            "allow_save": crate::site::saves(self),
             "closes_at": self.closes_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
             "theme": {"accent_color": self.text("accent_color"), "logo": self.text("logo")},
             "layout": if self.text("layout") == Some("One question at a time") { "single" } else { "pages" },
@@ -203,6 +204,22 @@ fn settings_errors(v: &FormView) -> Vec<FieldError> {
                 e.push(FieldError::new("allow_prefill", "anonymous forms take no answers from their links").in_row("questions", i));
             }
         }
+    }
+    // Drafts and edits keep what a person typed under a link only they hold: not on a form that keeps no person.
+    if v.anonymous && v.flag("allow_save") {
+        e.push(FieldError::new("allow_save", "anonymous forms keep no unfinished answers: a draft is tied to the link it was saved under"));
+    }
+    match v.text("allow_edit") {
+        Some("Until Closed" | "For Days") if v.anonymous => {
+            e.push(FieldError::new("allow_edit", "anonymous forms cannot be changed after sending: a response and its link would name each other"))
+        }
+        Some("Until Closed" | "For Days") if v.def.questions.iter().any(|q| q.kind == Kind::File) => {
+            e.push(FieldError::new("allow_edit", "a form with a file question cannot be changed after sending: its files are kept as they were sent"))
+        }
+        Some("For Days") if v.doc.get("edit_days").and_then(Value::as_i64).is_none() => {
+            e.push(FieldError::new("edit_days", "say how many days after sending a response may be changed"))
+        }
+        _ => {}
     }
     let mut err = |f: &str, m: &str| e.push(FieldError::new(f, m));
     if v.flag("autoresponder") {

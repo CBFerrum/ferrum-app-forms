@@ -311,6 +311,7 @@ async fn scenario() {
     embedding_and_brand(&t).await;
     templates_make_forms(&t).await;
     calculated_answers_and_endings(&t).await;
+    drafts_and_edits(&t).await;
     maintenance(&t).await;
     // Last: registering Forms again gives the process that kernel's handle.
     a_closed_vault(&t).await;
@@ -846,6 +847,92 @@ async fn calculated_answers_and_endings(t: &T) {
     assert_eq!((q[3]["formula"].clone(), q[1]["option_values"].clone()), (json!("[size] * [qty] + 0.1 + 0.2"), json!(["10", "12.5"])), "the page can show the running total");
     let e = t.k.update(&t.owner, "Form", uid(&form), obj(json!({"confirmation_message": "Hi {{nobody}}"})), None).await.unwrap_err();
     assert!(fields(&e).contains(&"confirmation_message".to_string()), "a pipe to nothing is refused: {e:?}");
+}
+
+/// A respondent keeps unfinished answers on the server and finishes by a link; a draft goes when they send, two tabs
+/// cannot overwrite each other, and an address saves only so many an hour. After sending they may change the response
+/// within the form's window: the answers they replace are kept, two changes at once let one through, and erasure
+/// reaches drafts and the replaced answers.
+async fn drafts_and_edits(t: &T) {
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Long survey", "min_fill_seconds": 0, "allow_save": true, "allow_edit": "For Days", "edit_days": 3,
+                   "email_question": "mail", "questions": [
+                {"key": "mail", "label": "Email", "question_type": "email", "required": true},
+                {"key": "mood", "label": "Mood", "question_type": "rating", "required": true},
+                {"key": "why", "label": "Why", "question_type": "long_text"}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    // ── drafts ──
+    let (_, token) = t.open(None, "long-survey").await;
+    let (_, saved) = t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "answers": {"mail": "asha@example.test", "mood": 9, "nope": 1}, "page": "p2"}))).await.unwrap();
+    let draft = saved["draft"].as_str().unwrap().to_string();
+    assert_eq!(saved["revision"], json!(1));
+    let (_, opened) = t.call(None, "GET", &format!("/f/long-survey?resume={draft}"), None).await.unwrap();
+    assert_eq!(opened["draft"]["answers"], json!({"mail": "asha@example.test"}), "the invalid rating and the unknown key are not kept: {opened}");
+    assert_eq!(opened["draft"]["page"], json!("p2"));
+    let again = t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "draft": draft, "revision": 1, "answers": {"mail": "asha@example.test", "mood": 4}}))).await.unwrap().1;
+    assert_eq!(again["revision"], json!(2));
+    let stale = t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "draft": draft, "revision": 1, "answers": {"mood": 1}}))).await;
+    assert!(matches!(stale, Err(Error::Conflict(_))), "another tab saved since: {stale:?}");
+    let wrong = format!("{}A", &draft[..draft.len() - 1]);
+    assert!(matches!(t.call(None, "GET", &format!("/f/long-survey?resume={wrong}"), None).await, Err(Error::NotFound(_))), "a changed secret opens nothing");
+    let (_, sent) = t.call(None, "POST", "/f/long-survey/responses", Some(json!({"token": token, "draft": draft, "answers": {"mail": "asha@example.test", "mood": 4}}))).await.unwrap();
+    assert_eq!(t.count("select count(*) from e_form_draft where tenant_id = $1 and form = $2", fid).await, 0, "sending spends the draft");
+    // ── edits ──
+    let edit = sent["edit_token"].as_str().expect("an edit link").to_string();
+    let (_, mine) = t.call(None, "GET", &format!("/f/long-survey/edit/{edit}"), None).await.unwrap();
+    assert_eq!((mine["answers"]["mood"].clone(), mine["revision"].clone()), (json!(4), json!(0)));
+    let (_, changed) = t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 8, "why": "better"}}))).await.unwrap();
+    assert_eq!(changed["revision"], json!(1));
+    let resp = t.response(&sent).await;
+    assert_eq!((resp["answers"]["mood"].clone(), resp["revision"].clone()), (json!(8), json!(1)));
+    assert_eq!(resp["revisions"][0]["answers"]["mood"], json!(4), "the replaced answers are kept");
+    let stale = t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 1}}))).await;
+    assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
+    let other_mail = t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 1, "answers": {"mail": "eve@example.test", "mood": 1}}))).await;
+    assert!(other_mail.is_err(), "the address the response is kept under cannot change: {other_mail:?}");
+    let mut tasks = Vec::new();
+    for mood in [2, 3] {
+        let (t, edit) = (t.clone(), edit.clone());
+        tasks.push(tokio::spawn(async move { t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 1, "answers": {"mail": "asha@example.test", "mood": mood}}))).await }));
+    }
+    let mut ok = 0;
+    for task in tasks {
+        if task.await.unwrap().is_ok() {
+            ok += 1;
+        }
+    }
+    assert_eq!(ok, 1, "of two changes at once, one goes through");
+    // The window: past it, the link changes nothing.
+    t.exec("update e_form_response set submitted_at = submitted_at - interval '4 days' where tenant_id = $1 and id = $2", uid(&resp)).await;
+    let late = t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 2, "answers": {"mail": "asha@example.test", "mood": 5}}))).await;
+    assert!(matches!(late, Err(Error::Forbidden(_))), "{late:?}");
+    // Rate: an address saves at most Forms Settings' drafts an hour.
+    let settings = t.list(&t.admin, "FormsSettings", json!({})).await;
+    t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"drafts_per_hour": 2})), None).await.unwrap();
+    let mut refused = None;
+    for _ in 0..3 {
+        let (_, token) = t.open(None, "long-survey").await;
+        if let Err(e) = t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "answers": {"mood": 3}}))).await {
+            refused = Some(e);
+        }
+    }
+    assert!(matches!(refused, Some(Error::TooManyRequests(_))), "{refused:?}");
+    t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"drafts_per_hour": 20})), None).await.unwrap();
+    t.exec("delete from forms_rate where tenant_id = $1 and form_id = $2", fid).await;
+    // Erasure reaches a draft's address and answers, and the answers a change replaced.
+    let (_, token) = t.open(None, "long-survey").await;
+    t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "answers": {"mail": "asha@example.test", "why": "kept for later"}, "email": "asha@example.test"}))).await.unwrap();
+    t.k.erase_personal_data(&t.admin, "asha@example.test", "asked").await.unwrap();
+    let left = t.text("select coalesce(string_agg(to_jsonb(d)::text, ' '), '') from e_form_draft d where tenant_id = $1 and form = $2", fid).await;
+    assert!(!left.contains("asha@example.test") && !left.contains("kept for later"), "{left}");
+    let after = t.get("FormResponse", uid(&resp)).await;
+    assert!(after["revisions"].as_array().is_none_or(|r| r.iter().all(|x| x["answers"].is_null())), "{}", after["revisions"]);
+    let anonymous = t.k.insert(&t.owner, "Form", obj(json!({"title": "Anon save", "anonymous": true, "allow_save": true}))).await;
+    assert!(anonymous.is_err(), "an anonymous form keeps no drafts: {anonymous:?}");
 }
 
 // ───────────────────────────── definitions ─────────────────────────────

@@ -144,6 +144,39 @@ pub async fn checked_result(k: &Kernel, tenant: Uuid, token: &str, now: i64) -> 
     Ok(signed.checked(k, tenant, keys::RESULTS).await?.map(|(response, _)| response))
 }
 
+fn edit_message(response: Uuid, issued: &[u8; 8]) -> Vec<u8> {
+    [b"ferrum-forms-edit:".as_slice(), response.as_bytes(), issued].concat()
+}
+
+/// A link a respondent changes their response by: the response, when it was made, the version of Forms' key and the MAC.
+/// How long it works is the form's to say (`allow_edit`), checked when it is used.
+pub fn edit_token(key: &[u8], version: i32, response: Uuid, issued: i64) -> String {
+    let issued = issued.to_be_bytes();
+    let mut out = Vec::with_capacity(60);
+    out.extend_from_slice(response.as_bytes());
+    out.extend_from_slice(&issued);
+    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(&keys::mac(key, &edit_message(response, &issued)));
+    URL_SAFE_NO_PAD.encode(out)
+}
+
+fn read_edit(token: &str) -> Option<Signed<Uuid>> {
+    let raw = URL_SAFE_NO_PAD.decode(token.trim()).ok()?;
+    let version = version_at(&raw, 24)?;
+    let response = Uuid::from_slice(&raw[..16]).ok()?;
+    let issued: [u8; 8] = raw[16..24].try_into().ok()?;
+    let tag = raw[raw.len() - 32..].to_vec();
+    Some(Signed { value: response, version, message: edit_message(response, &issued), tag })
+}
+
+/// The response an edit link names, if Forms signed it.
+pub async fn checked_edit(k: &Kernel, tenant: Uuid, token: &str) -> Result<Option<Uuid>> {
+    match read_edit(token) {
+        Some(signed) => signed.checked(k, tenant, keys::EDITS).await,
+        None => Ok(None),
+    }
+}
+
 /// A keyed hash of the sender's IP address (128 bits, hex): equal addresses match, none is stored.
 pub fn ip_hash(key: &[u8], ip: &str) -> String {
     hex::encode(&keys::mac(key, &[b"ferrum-forms-ip:".as_slice(), ip.trim().as_bytes()].concat())[..16])
@@ -284,6 +317,21 @@ mod tests {
         let unversioned = URL_SAFE_NO_PAD.encode([&issued[..], &s.nonce, &keys::mac(&k1, &session_message(f1, &issued, &s.nonce))].concat());
         assert!(read_session(f1, &unversioned).is_none());
         assert_ne!(nonce(), nonce());
+    }
+
+    #[test]
+    fn an_edit_link_names_its_response_and_cannot_be_forged() {
+        let k = [5u8; 32];
+        let r = Uuid::now_v7();
+        let t = edit_token(&k, 1, r, 7_000);
+        assert_eq!(ours(&k, read_edit(&t)), Some(r));
+        assert_eq!(ours(&[6u8; 32], read_edit(&t)), None, "another workspace's key");
+        let mut other = URL_SAFE_NO_PAD.decode(&t).unwrap();
+        other[..16].copy_from_slice(Uuid::now_v7().as_bytes());
+        assert_eq!(ours(&k, read_edit(&URL_SAFE_NO_PAD.encode(&other))), None, "another response");
+        // A result link is not an edit link: the purposes are signed apart.
+        assert_eq!(ours(&k, read_edit(&result_token(&k, 1, r, 7_000))), None);
+        assert!(read_edit("short").is_none());
     }
 
     #[test]
