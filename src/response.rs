@@ -64,6 +64,8 @@ pub struct Incoming<'a> {
     pub hashes: Option<&'a [u8]>,
     /// The resume token of the draft these answers finish: it is deleted with the response, in one transaction.
     pub draft: Option<&'a str>,
+    /// The language the form was shown in, when it offers it (`lang::chosen`).
+    pub language: Option<&'a str>,
 }
 
 /// A checked response, ready to write.
@@ -137,6 +139,8 @@ fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<U
         "ip_hash": inc.client_ip.filter(|_| keep).zip(inc.hashes).map(|(ip, key)| token::ip_hash(key, ip)),
         "spam_reason": spam_reason,
         "ending": ending,
+        // A form's language says nothing a person's address does not: it is kept like the rest, never on an anonymous form.
+        "language": inc.language.filter(|_| keep),
         "session": inc.session.filter(|_| keep).map(|sess| sess.id()),
     });
     if let Some(g) = g {
@@ -406,6 +410,7 @@ pub async fn enter(
         signed: Vec::new(),
         hashes: None,
         draft: None,
+        language: None,
     };
     let p = prepare(form, &inc, sub, Utc::now(), zone(&ctx.schema.timezone))?;
     let files = store_files(k, &sys, &p.uploads).await?;
@@ -467,20 +472,28 @@ fn piped_text(form: &FormView, resp: &Doc, text: &str) -> String {
 
 /// What a respondent gets after sending: the same for kept spam, so bots learn nothing.
 pub fn receipt(form: &FormView, resp: Option<&Doc>, replayed: bool, results: Option<&Derived>) -> Value {
+    receipt_in(form, resp, replayed, results, None)
+}
+
+/// [`receipt`] in `lang` (one of the form's languages): its texts, and the ending's, as the form's owner translated them.
+pub fn receipt_in(form: &FormView, resp: Option<&Doc>, replayed: bool, results: Option<&Derived>, lang: Option<&str>) -> Value {
     let piped = |text: &str| match resp {
         Some(r) => piped_text(form, r, text),
         None => crate::pipe::fill(text, &form.def, &Map::new(), &Map::new(), None),
     };
+    let confirmation = crate::lang::text(form, "confirmation_message", lang).unwrap_or_else(|| "Thank you! Your response was recorded.".into());
     let mut out = json!({
         "status": "received",
-        "message": piped(form.text("confirmation_message").unwrap_or("Thank you! Your response was recorded.")),
+        "message": piped(&confirmation),
         "redirect_url": form.text("redirect_url"),
         "replayed": replayed,
     });
     // The ending reached says what is shown and where respondents go (kept spam reaches one too: bots learn nothing).
     if let Some(e) = resp.and_then(|r| s(r, "ending")).and_then(|k| form.def.questions.iter().find(|q| q.key == k)) {
-        out["ending"] = json!({"key": e.key, "title": piped(&e.label), "message": e.help_text.as_deref().map(piped), "redirect_url": e.redirect_url});
-        if let Some(m) = e.help_text.as_deref() {
+        let shown = crate::lang::question(form, e, lang);
+        let (label, help) = (shown["label"].as_str().unwrap_or_default(), shown["help_text"].as_str());
+        out["ending"] = json!({"key": e.key, "title": piped(label), "message": help.map(piped), "redirect_url": e.redirect_url});
+        if let Some(m) = help {
             out["message"] = json!(piped(m));
         }
         out["redirect_url"] = json!(e.redirect_url);
@@ -914,6 +927,7 @@ mod tests {
             signed: Vec::new(),
             hashes: Some(&[1; 32]),
             draft: None,
+            language: None,
         }
     }
 

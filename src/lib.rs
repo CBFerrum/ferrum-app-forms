@@ -18,6 +18,7 @@ mod files;
 mod form;
 pub mod guard;
 mod keys;
+mod lang;
 mod logic;
 mod mapping;
 mod model;

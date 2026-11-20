@@ -100,6 +100,9 @@
     - {name: allow_edit, type: select, options: [No, Until Closed, For Days], default: No,
        description: "Respondents may change their response by the link they get after sending. Not on anonymous forms"}
     - {name: edit_days, type: int, min: 1, max: 365, description: "For Days: how long after sending a response may be changed"}
+    - {name: languages, type: data, max_length: 200, description: "Other languages respondents may choose, as codes separated by commas (fr, ar, hi), at most ten. Publishing needs every text in each of them"}
+    - {name: translations, type: json, hidden: true,
+       description: "{language: {title, description, confirmation_message, closed_message, questions: {key: {label, help_text, options, matrix_rows}}}}. Options and rows translate their labels; what respondents choose is kept in the form's own language"}
     - {name: hidden_fields, type: data, max_length: 500,
        description: "Keys a link may pass that respondents do not see (utm_source, utm_campaign, record_id), comma-separated: ?utm_source=mail. Kept with the response and mappable like an answer; a value fills more than a plain data or text field (a choice, a linked record, an owner, a grouped field) only when it came from a signed prefill link"}
     - {name: confirmation_message, type: text, max_length: 2000, description: Shown after a response is sent}
@@ -190,7 +193,7 @@
     - {label: Autoresponse, collapsible: true, fields: [autoresponder, autoresponder_subject, autoresponder_message], tab: Settings}
     - {label: Quiz, fields: [passing_score, reveal_answers], tab: Settings, visible_if: "doc.kind == 'Quiz'"}
     - {label: Create Records, collapsible: true, fields: [target_entity, field_map], tab: Settings}
-    - {label: Look, collapsible: true, fields: [layout, brand, accent_color, logo, published_at], tab: Settings}
+    - {label: Look, collapsible: true, fields: [layout, brand, accent_color, logo, languages, published_at], tab: Settings}
   list: {columns: [title, kind, status, slug], sort: title asc}
 
 - name: FormResponse
@@ -226,6 +229,7 @@
     - {name: ip_hash, type: data, read_only: true, hidden: true, max_length: 64, description: "Keyed hash of the sender's IP address (never the address)"}
     - {name: spam_reason, type: data, read_only: true, max_length: 200}
     - {name: ending, type: data, read_only: true, max_length: 40, description: "The key of the ending the respondent reached"}
+    - {name: language, type: data, read_only: true, max_length: 20, description: "The language the form was shown in; empty: the form's own, and always on an anonymous form"}
     - {name: record_entity, type: data, read_only: true, max_length: 63, label: Created Record Type}
     - {name: record_id, type: data, read_only: true, max_length: 36, label: Created Record}
     - {name: record_error, type: text, read_only: true, description: Why the record could not be created}

@@ -117,10 +117,17 @@ impl FormView {
     /// The definition respondents get: questions with their rules, never quiz points, correct
     /// answers, owners, recipients or mappings.
     pub fn public(&self) -> Value {
+        self.public_in(None)
+    }
+
+    /// The definition in `lang` (one of the form's `languages`; `None`: its own).
+    pub fn public_in(&self, lang: Option<&str>) -> Value {
         json!({
             "slug": self.slug,
-            "title": self.title,
-            "description": self.text("description"),
+            "title": crate::lang::text(self, "title", lang).unwrap_or_else(|| self.title.clone()),
+            "description": crate::lang::text(self, "description", lang),
+            "language": lang,
+            "languages": crate::lang::languages(self),
             "kind": self.text("kind").unwrap_or("Form"),
             "access": if self.internal { "Internal" } else { "Public" },
             "anonymous": self.anonymous,
@@ -128,7 +135,7 @@ impl FormView {
             "closes_at": self.closes_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
             "theme": {"accent_color": self.text("accent_color"), "logo": self.text("logo")},
             "layout": if self.text("layout") == Some("One question at a time") { "single" } else { "pages" },
-            "questions": self.def.questions.iter().map(|q| q.public()).collect::<Vec<_>>(),
+            "questions": self.def.questions.iter().map(|q| crate::lang::question(self, q, lang)).collect::<Vec<_>>(),
         })
     }
 }
@@ -423,6 +430,7 @@ impl DocHook for FormHook {
         let view = FormView::from_doc(doc.clone(), zone(&hc.ctx.schema.timezone))?;
         let mut errors = view.def_errors.clone();
         errors.extend(settings_errors(&view));
+        errors.extend(crate::lang::check(&view));
         for k in view.hidden_keys() {
             if !valid_key(&k) {
                 errors.push(FieldError::new("hidden_fields", format!("'{k}' is not a key: a-z, 0-9 and _, starting with a letter")));

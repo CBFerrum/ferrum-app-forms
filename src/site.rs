@@ -82,6 +82,8 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
     };
     let now = Utc::now();
     form.accepting(now)?;
+    // The language the page asked for, when the form offers it (what is sent keeps the form's own option values).
+    let lang = crate::lang::chosen(&form, query(req, "lang"));
     // Forms' keys, outside any transaction: the vault answers on a connection of its own.
     let sessions = keys::current(k, sys.tenant, keys::SESSIONS).await?;
     let signed = match query(req, "prefill") {
@@ -162,7 +164,7 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
     };
     let draft = resumed.as_ref().map(|d| json!({"token": query(req, "resume"), "answers": d.get("answers"), "page": d.get("page"), "revision": d.get("revision")}));
     Ok(
-        json!({"form": form.public(), "token": token::session_token(sessions.bytes(), sessions.version(), form.id, session), "prefill": prefill, "hidden": hidden,
+        json!({"form": form.public_in(lang.as_deref()), "token": token::session_token(sessions.bytes(), sessions.version(), form.id, session), "prefill": prefill, "hidden": hidden,
               "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand, "draft": draft}),
     )
 }
@@ -194,6 +196,7 @@ async fn submit(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<
         return Err(Error::field("answers", "too many answers"));
     }
     let honeypot = b.get("honeypot").is_some_and(|v| !answers_blank(v));
+    let language = crate::lang::chosen(&form, b.get("language").and_then(Value::as_str));
     // The form's hidden fields as the page sent them, a signed link's over them.
     let hidden_keys = if form.anonymous { vec![] } else { form.hidden_keys() };
     let mut hidden = match b.get("hidden") {
@@ -228,11 +231,12 @@ async fn submit(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<
         signed,
         hashes: Some(hashes.bytes()),
         draft: b.get("draft").and_then(Value::as_str).filter(|_| saves(&form)),
+        language: language.as_deref(),
     };
     let (resp, replayed) = response::submit(k, sys, &form, inc).await?;
     // A quiz's result link, signed outside any transaction.
     let results = if form.quiz { Some(keys::current(k, sys.tenant, keys::RESULTS).await?) } else { None };
-    let mut out = response::receipt(&form, resp.as_ref(), replayed, results.as_ref());
+    let mut out = response::receipt_in(&form, resp.as_ref(), replayed, results.as_ref(), language.as_deref());
     // The link to change the response, when the form allows it: signed outside any transaction, shown once.
     if let Some(rid) = resp.as_ref().filter(|_| edits(&form)).and_then(|r| ferrum_domain::util::id(r, "id")) {
         let key = keys::current(k, sys.tenant, keys::EDITS).await?;

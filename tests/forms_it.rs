@@ -312,6 +312,7 @@ async fn scenario() {
     templates_make_forms(&t).await;
     calculated_answers_and_endings(&t).await;
     drafts_and_edits(&t).await;
+    a_form_answers_in_the_respondents_language(&t).await;
     maintenance(&t).await;
     // Last: registering Forms again gives the process that kernel's handle.
     a_closed_vault(&t).await;
@@ -933,6 +934,44 @@ async fn drafts_and_edits(t: &T) {
     assert!(after["revisions"].as_array().is_none_or(|r| r.iter().all(|x| x["answers"].is_null())), "{}", after["revisions"]);
     let anonymous = t.k.insert(&t.owner, "Form", obj(json!({"title": "Anon save", "anonymous": true, "allow_save": true}))).await;
     assert!(anonymous.is_err(), "an anonymous form keeps no drafts: {anonymous:?}");
+}
+
+/// A form in two languages: the page asks for one the form offers, labels and option labels come in it, what is sent and
+/// kept is the form's own option value, a published form needs every text in each language, and a language the form
+/// does not offer shows the form's own.
+async fn a_form_answers_in_the_respondents_language(t: &T) {
+    let questions = json!([
+        {"key": "size", "label": "Size", "question_type": "select", "options": ["Small", "Large"], "required": true},
+        {"key": "done", "label": "Thank you", "question_type": "ending", "help_text": "Your {{size}} pizza is on its way."}
+    ]);
+    let fr = json!({"title": "Commande de pizza", "confirmation_message": "Merci !",
+                    "questions": {"size": {"label": "Taille", "options": ["Petite", "Grande"]}, "done": {"label": "Merci", "help_text": "Votre pizza arrive."}}});
+    let form = t
+        .published(&t.owner, json!({"title": "Pizza order", "min_fill_seconds": 0, "languages": "fr", "translations": {"fr": fr}, "questions": questions}))
+        .await;
+    let (_, french) = t.call(None, "GET", "/f/pizza-order?lang=fr", None).await.unwrap();
+    let q = &french["form"]["questions"][0];
+    assert_eq!((french["form"]["title"].clone(), french["form"]["language"].clone(), french["form"]["languages"].clone()), (json!("Commande de pizza"), json!("fr"), json!(["fr"])));
+    assert_eq!((q["label"].clone(), q["option_labels"].clone(), q["options"].clone()), (json!("Taille"), json!(["Petite", "Grande"]), json!(["Small", "Large"])));
+    let (_, own) = t.call(None, "GET", "/f/pizza-order?lang=de", None).await.unwrap();
+    assert_eq!((own["form"]["title"].clone(), own["form"]["language"].clone()), (json!("Pizza order"), Value::Null), "a language the form does not offer");
+    let token = french["token"].as_str().unwrap().to_string();
+    let refused = t.call(None, "POST", "/f/pizza-order/responses", Some(json!({"token": token, "language": "fr", "answers": {"size": "Grande"}}))).await.unwrap_err();
+    assert_eq!(fields(&refused), ["size"], "what is sent is the form's own option, not its translation");
+    let (_, token) = (0, t.open(None, "pizza-order").await.1);
+    let (status, receipt) = t.call(None, "POST", "/f/pizza-order/responses", Some(json!({"token": token, "language": "fr", "answers": {"size": "Large"}}))).await.unwrap();
+    assert_eq!(status, 201);
+    assert_eq!((receipt["ending"]["title"].clone(), receipt["message"].clone()), (json!("Merci"), json!("Votre pizza arrive.")), "{receipt}");
+    let resp = t.response(&receipt).await;
+    assert_eq!((resp["answers"]["size"].clone(), resp["language"].clone()), (json!("Large"), json!("fr")), "results read alike whatever language was shown");
+    // A published form needs every text in each language; a draft may be unfinished.
+    let half = t
+        .insert(&t.owner, "Form", json!({"title": "Half done", "languages": "fr, ar", "translations": {"fr": fr}, "questions": questions}))
+        .await;
+    let e = t.k.run_action(&t.owner, "Form", uid(&half), "publish", json!({})).await.unwrap_err();
+    assert!(fields(&e).contains(&"translations".to_string()), "{e:?}");
+    let e = t.k.update(&t.owner, "Form", uid(&form), obj(json!({"languages": "fr, not a code"})), None).await.unwrap_err();
+    assert!(fields(&e).contains(&"languages".to_string()), "{e:?}");
 }
 
 // ───────────────────────────── definitions ─────────────────────────────
