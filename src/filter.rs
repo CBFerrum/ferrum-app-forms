@@ -30,8 +30,9 @@ pub struct Cond {
 }
 
 /// A filter as JSON text, `[{"key": "country", "op": "eq", "value": "IN"}, …]`, every condition holding; keys must be
-/// questions of the form. Field errors name `filter`.
-pub fn parse_filter(def: &Definition, text: Option<&str>) -> Result<Vec<Cond>> {
+/// questions of the form, or one of its `groups` (the hidden and group fields a response keeps). Field errors name
+/// `filter`.
+pub fn parse_filter(def: &Definition, groups: &[String], text: Option<&str>) -> Result<Vec<Cond>> {
     let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(vec![]) };
     let bad = |m: String| Error::field("filter", m);
     let list: Vec<Value> = serde_json::from_str(text).map_err(|_| bad("a list of {\"key\", \"op\", \"value\"}".into()))?;
@@ -41,7 +42,7 @@ pub fn parse_filter(def: &Definition, text: Option<&str>) -> Result<Vec<Cond>> {
     list.into_iter()
         .map(|c| {
             let key = c.get("key").and_then(Value::as_str).unwrap_or_default().to_string();
-            if def.question(&key).is_none() {
+            if def.question(&key).is_none() && !groups.contains(&key) {
                 return Err(bad(format!("'{key}' is not a question of this form")));
             }
             let op = match c.get("op").and_then(Value::as_str).unwrap_or("eq") {

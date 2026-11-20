@@ -86,7 +86,12 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
     let now = Utc::now();
     form.accepting(now)?;
     // The language the page asked for, when the form offers it (what is sent keeps the form's own option values).
-    let lang = crate::lang::chosen(&form, query(req, "lang"));
+    // A survey invitation's link: its person's language and prefilled answers; the form says if it is answered.
+    let invited = match query(req, "i") {
+        Some(t) => Some(crate::invitation::open(k, sys, &form, t).await?),
+        None => None,
+    };
+    let lang = crate::lang::chosen(&form, query(req, "lang").or(invited.as_ref().and_then(|i| i.language.as_deref())));
     // Forms' keys, outside any transaction: the vault answers on a connection of its own.
     let sessions = keys::current(k, sys.tenant, keys::SESSIONS).await?;
     let signed = match query(req, "prefill") {
@@ -166,11 +171,17 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
         Some((id, ws)) => k.brand_by_id(sys.tenant, id).await?.map(|b| b.boot(&ws)),
         None => None,
     };
+    if let Some(i) = invited.as_ref().filter(|_| !form.anonymous) {
+        for (key, v) in &i.prefill {
+            prefill.entry(key.clone()).or_insert(v.clone());
+        }
+    }
+    let invitation = invited.as_ref().map(|i| json!({"state": if i.answered { "answered" } else { "open" }}));
     let draft =
         resumed.as_ref().map(|d| json!({"token": query(req, "resume"), "answers": d.get("answers"), "page": d.get("page"), "revision": d.get("revision")}));
     Ok(
         json!({"form": form.public_in(lang.as_deref()), "token": token::session_token(sessions.bytes(), sessions.version(), form.id, session), "prefill": prefill, "hidden": hidden,
-              "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand, "draft": draft}),
+              "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand, "draft": draft, "invitation": invitation}),
     )
 }
 
@@ -202,6 +213,11 @@ async fn submit(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<
     }
     let honeypot = b.get("honeypot").is_some_and(|v| !answers_blank(v));
     let language = crate::lang::chosen(&form, b.get("language").and_then(Value::as_str));
+    // The invitation these answers come through: its link is checked here, where it enters.
+    let invitation = match b.get("invitation").and_then(Value::as_str) {
+        Some(t) => Some(crate::invitation::open(k, sys, &form, t).await?),
+        None => None,
+    };
     // The form's hidden fields as the page sent them, a signed link's over them.
     let hidden_keys = if form.anonymous { vec![] } else { form.hidden_keys() };
     let mut hidden = match b.get("hidden") {
@@ -237,6 +253,7 @@ async fn submit(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<
         hashes: Some(hashes.bytes()),
         draft: b.get("draft").and_then(Value::as_str).filter(|_| saves(&form)),
         language: language.as_deref(),
+        invitation: invitation.as_ref(),
     };
     let (resp, replayed) = response::submit(k, sys, &form, inc).await?;
     // A quiz's result link, signed outside any transaction.

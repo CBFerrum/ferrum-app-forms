@@ -315,6 +315,8 @@ async fn scenario() {
     a_form_answers_in_the_respondents_language(&t).await;
     filters_and_cross_tabs(&t).await;
     anonymous_results_refuse_small_groups(&t).await;
+    surveys_as_operations(&t).await;
+    anonymous_invitation_responses_carry_no_person(&t).await;
     maintenance(&t).await;
     // Last: registering Forms again gives the process that kernel's handle.
     a_closed_vault(&t).await;
@@ -1152,6 +1154,233 @@ async fn anonymous_results_refuse_small_groups(t: &T) {
     let ops = sum(format!("?filter={}", json!([{"key": "team", "op": "eq", "value": "Ops"}]))).await;
     assert_eq!(ops["suppressed"], json!(true), "six answered, the minimum is seven now");
     t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"anonymous_min_group": 5})), None).await.unwrap();
+}
+
+/// Another app asks for a survey about one event: one invitation per event and person (a repeat under another key
+/// answers `Already`), a cooldown per person, a signed link that opens the form and is answered once, the answer
+/// announced with its score, a cancelled or late link refused, and a call without the right refused.
+async fn surveys_as_operations(t: &T) {
+    use ferrum_kernel::capability::Invocation;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "After your visit", "kind": "Survey", "min_fill_seconds": 0, "survey_metric": "NPS", "metric_question": "nps", "survey_cooldown_days": 30,
+                   "questions": [{"key": "nps", "label": "Recommend us?", "question_type": "nps", "required": true},
+                                 {"key": "why", "label": "Why?", "question_type": "long_text", "allow_prefill": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    let subject = Uuid::now_v7();
+    let ask = |params: Value, key: &str| Invocation::new("forms.form.send_survey", json!({"id": fid.to_string(), "params": params})).key(key);
+    let params = |event: &str, email: &str| json!({"event_key": event, "recipient_email": email, "delivery": "Link", "subject_entity": "Customer", "subject_id": subject.to_string(), "prefill": "{\"why\": \"Fast\"}"});
+    let first = t.k.invoke(&t.owner, ask(params("visit:1", "Asha@Example.test"), "s-1")).await.expect("sent").result;
+    assert_eq!(first["status"], json!("Sent"), "{first}");
+    let link = first["link"].as_str().expect("a link for delivery Link").to_string();
+    assert!(link.contains("?i="), "{link}");
+    let again = t.k.invoke(&t.owner, ask(params("visit:1", "asha@example.test"), "s-2")).await.expect("again").result;
+    assert_eq!(
+        (again["status"].clone(), again["invitation"].clone(), again["link"].clone()),
+        (json!("Already"), first["invitation"].clone(), json!(link)),
+        "one per event and person"
+    );
+    let repeated = t.k.invoke(&t.owner, ask(params("visit:1", "asha@example.test"), "s-1")).await.expect("repeated");
+    assert!(repeated.repeated, "a repeat under the caller's key");
+    let cooling = t.k.invoke(&t.owner, ask(params("visit:2", "asha@example.test"), "s-3")).await.expect("cooling").result;
+    assert_eq!(cooling["status"], json!("Cooling"), "asked lately, whatever the event: {cooling}");
+    assert_eq!(t.count("select count(*) from e_form_invitation where tenant_id = $1 and form = $2", fid).await, 1);
+    let other_person = t.k.invoke(&t.owner, ask(params("visit:2", "ravi@example.test"), "s-4")).await.expect("another person").result;
+    assert_eq!(other_person["status"], json!("Sent"));
+    assert!(
+        matches!(t.k.invoke(&t.other, ask(params("visit:3", "x@example.test"), "s-5")).await, Err(Error::Forbidden(_) | Error::NotFound(_))),
+        "another user's form"
+    );
+    let e = t.k.invoke(&t.owner, ask(json!({"event_key": "visit:9"}), "s-6")).await.unwrap_err();
+    assert!(matches!(e, Error::Invalid(_)), "a recipient is needed: {e:?}");
+    let e =
+        t.k.invoke(
+            &t.owner,
+            ask(json!({"event_key": "v", "recipient_email": "a@b.test", "subject_entity": "NoSuchThing", "subject_id": subject.to_string()}), "s-7"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fields(&e), ["subject_entity"]);
+    // The link opens the form for that person and answers once.
+    let token = link.split("?i=").nth(1).unwrap().to_string();
+    let (_, opened) = t.call(None, "GET", &format!("/f/after-your-visit?i={token}"), None).await.unwrap();
+    assert_eq!((opened["invitation"]["state"].clone(), opened["prefill"]["why"].clone()), (json!("open"), json!("Fast")), "{opened}");
+    let session = opened["token"].as_str().unwrap().to_string();
+    let sent = |session: &str| {
+        let t = t.clone();
+        let (session, token) = (session.to_string(), token.clone());
+        async move {
+            t.call(None, "POST", "/f/after-your-visit/responses", Some(json!({"token": session, "invitation": token, "answers": {"nps": 9, "why": "Quick"}})))
+                .await
+        }
+    };
+    let (status, receipt) = sent(&session).await.unwrap();
+    assert_eq!(status, 201, "{receipt}");
+    let resp = t.response(&receipt).await;
+    assert_eq!(
+        (resp["invitation"].clone(), resp["subject_entity"].clone(), resp["subject_id"].clone(), resp["metric_score"].clone()),
+        (first["invitation"].clone(), json!("Customer"), json!(subject.to_string()), json!("9"))
+    );
+    assert_eq!(resp["respondent_email"], json!("asha@example.test"), "a survey that names its people knows who it asked");
+    let inv = t.get("FormInvitation", first["invitation"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(inv["status"], json!("Answered"));
+    // The caller hears of it, with the score and nothing of the answers.
+    let events = t
+        .text("select string_agg(payload::text, ' ') from outbox where tenant_id = $1 and topic = 'forms.survey_answered' and record_id = $2", uid(&resp))
+        .await;
+    assert!(
+        events.contains("\"metric_score\":\"9\"") && events.contains("\"subject_entity\":\"Customer\"") && events.contains(&subject.to_string()),
+        "{events}"
+    );
+    assert!(!events.contains("Quick") && !events.contains("asha@"), "{events}");
+    // A second answer through the same link, from another page, stores nothing.
+    let fresh = t.call(None, "GET", &format!("/f/after-your-visit?i={token}"), None).await.unwrap().1;
+    assert_eq!(fresh["invitation"]["state"], json!("answered"));
+    let (status, again) = sent(fresh["token"].as_str().unwrap()).await.unwrap();
+    assert_eq!((status, again["replayed"].clone()), (200, json!(true)), "{again}");
+    assert_eq!(t.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", fid).await, 1);
+    // A change by the respondent's edit link says so by the event again (next revision): checked with the edit tests.
+    // Another form's link, a forged one and a cancelled one open nothing.
+    assert!(matches!(t.call(None, "GET", "/f/after-your-visit?i=forged", None).await, Err(Error::NotFound(_))));
+    let ravi = other_person["invitation"].as_str().unwrap().parse().unwrap();
+    let ravi_link = other_person["link"].as_str().unwrap().to_string();
+    let ravi_token = ravi_link.split("?i=").nth(1).unwrap().to_string();
+    assert!(t.call(None, "GET", &format!("/f/after-your-visit?i={ravi_token}"), None).await.is_ok());
+    t.action(&t.owner, "FormInvitation", ravi, "cancel", json!({})).await;
+    assert!(
+        matches!(t.call(None, "GET", &format!("/f/after-your-visit?i={ravi_token}"), None).await, Err(Error::NotFound(_))),
+        "a cancelled invitation's link is refused"
+    );
+    assert!(t.k.run_action(&t.owner, "FormInvitation", uid(&inv), "cancel", json!({})).await.is_err(), "an answered one is not cancelled");
+    // A late one: its time passed, so the link is refused and upkeep marks it.
+    let late = t.k.invoke(&t.owner, ask(params("visit:4", "late@example.test"), "s-8")).await.expect("late").result;
+    let late_id: Uuid = late["invitation"].as_str().unwrap().parse().unwrap();
+    let late_token = late["link"].as_str().unwrap().split("?i=").nth(1).unwrap().to_string();
+    t.exec("update e_form_invitation set expires_at = now() - interval '1 hour' where tenant_id = $1 and id = $2", late_id).await;
+    assert!(matches!(t.call(None, "GET", &format!("/f/after-your-visit?i={late_token}"), None).await, Err(Error::NotFound(_))));
+    ferrum_app_forms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    assert_eq!(t.get("FormInvitation", late_id).await["status"], json!("Expired"));
+    // A survey set for later waits, then goes by upkeep, once.
+    let later = t.k.invoke(&t.owner, ask(json!({"event_key": "visit:5", "recipient_email": "later@example.test", "send_at": (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339()}), "s-9")).await.expect("later").result;
+    assert_eq!(later["status"], json!("Scheduled"));
+    let later_id: Uuid = later["invitation"].as_str().unwrap().parse().unwrap();
+    t.exec("update e_form_invitation set send_at = now() - interval '1 minute' where tenant_id = $1 and id = $2", later_id).await;
+    ferrum_app_forms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    assert_eq!(t.get("FormInvitation", later_id).await["status"], json!("Sent"));
+    t.drain().await;
+    // Erasure reaches the invitation's person.
+    t.k.erase_personal_data(&t.admin, "later@example.test", "asked").await.unwrap();
+    assert!(t.get("FormInvitation", later_id).await["recipient_email"].is_null());
+}
+
+/// An anonymous survey keeps nothing that ties an answer to a person: the response holds only the groups the
+/// invitation named, the invitation is not changed by being answered, a second answer stores nothing, reminders go to
+/// everyone, and no event tells who answered.
+async fn anonymous_invitation_responses_carry_no_person(t: &T) {
+    use ferrum_kernel::capability::Invocation;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Engagement 2026", "kind": "Survey", "anonymous": true, "min_fill_seconds": 0, "group_fields": "department",
+                   "questions": [{"key": "mood", "label": "Mood", "question_type": "rating", "required": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    let ask = |email: &str, key: &str| {
+        Invocation::new(
+            "forms.form.send_survey",
+            json!({"id": fid.to_string(), "params": {"event_key": "cycle-1", "recipient_email": email, "delivery": "Link",
+            "attributes": {"department": "Ops"}}}),
+        )
+        .key(key)
+    };
+    let asha = t.k.invoke(&t.owner, ask("asha@example.test", "a-1")).await.expect("asha").result;
+    let ravi = t.k.invoke(&t.owner, ask("ravi@example.test", "a-2")).await.expect("ravi").result;
+    let asha_id: Uuid = asha["invitation"].as_str().unwrap().parse().unwrap();
+    let token = asha["link"].as_str().unwrap().split("?i=").nth(1).unwrap().to_string();
+    let e =
+        t.k.invoke(
+            &t.owner,
+            Invocation::new(
+                "forms.form.send_survey",
+                json!({"id": fid.to_string(), "params": {"event_key": "c", "recipient_email": "x@example.test", "prefill": {"mood": 3}}}),
+            )
+            .key("a-3"),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Validation(_)) || e.to_string().contains("prefill"), "an anonymous survey takes no prefilled answers: {e:?}");
+    let e =
+        t.k.invoke(
+            &t.owner,
+            Invocation::new(
+                "forms.form.send_survey",
+                json!({"id": fid.to_string(), "params": {"event_key": "c", "recipient_email": "x@example.test", "attributes": {"salary": "9"}}}),
+            )
+            .key("a-4"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fields(&e), ["attributes"], "only the form's own groups");
+    let invitation_before = t.text("select to_jsonb(i)::text from e_form_invitation i where tenant_id = $1 and id = $2", asha_id).await;
+    let (_, opened) = t.call(None, "GET", &format!("/f/engagement-2026?i={token}"), None).await.unwrap();
+    assert!(opened["hidden"].as_object().is_none_or(|h| h.is_empty()), "the groups are not sent to the page: {opened}");
+    let post = |session: String| {
+        let (t, token) = (t.clone(), token.clone());
+        async move {
+            t.call(None, "POST", "/f/engagement-2026/responses", Some(json!({"token": session, "invitation": token, "answers": {"mood": 4}}))).await.unwrap()
+        }
+    };
+    let (status, receipt) = post(opened["token"].as_str().unwrap().to_string()).await;
+    assert_eq!(status, 201, "{receipt}");
+    let resp = t.find_one("FormResponse", json!({"form": fid.to_string()})).await;
+    for k in
+        ["respondent_email", "respondent_name", "respondent_user", "ip_hash", "session", "completion_seconds", "invitation", "subject_entity", "subject_id"]
+    {
+        assert!(resp[k].is_null(), "{k} must not be kept: {}", resp[k]);
+    }
+    assert_eq!(resp["hidden"], json!({"department": "Ops"}), "only the group the invitation named");
+    let row = t.text("select to_jsonb(r)::text from e_form_response r where tenant_id = $1 and id = $2", uid(&resp)).await;
+    for identifying in ["asha@example.test", &asha_id.to_string(), "203.0.113.7"] {
+        assert!(!row.contains(identifying), "{identifying} in {row}");
+    }
+    let audit = t
+        .text(
+            "select string_agg(coalesce(diff::text, '') || ' ' || coalesce(actor::text, ''), ' ') from audit_event where tenant_id = $1 and record_id = $2",
+            uid(&resp),
+        )
+        .await;
+    assert!(!audit.contains("asha@example.test") && !audit.contains(&asha_id.to_string()), "{audit}");
+    assert_eq!(
+        t.text("select to_jsonb(i)::text from e_form_invitation i where tenant_id = $1 and id = $2", asha_id).await,
+        invitation_before,
+        "answering does not change the invitation: not its status, its time, its version"
+    );
+    assert_eq!(
+        t.count("select count(*) from outbox where tenant_id = $1 and topic = 'forms.survey_answered' and payload ->> 'form' = (select $2::uuid::text)", fid)
+            .await,
+        0,
+        "no event names who answered"
+    );
+    // A second answer through the same link stores nothing and answers as the first did.
+    let (_, opened) = t.call(None, "GET", &format!("/f/engagement-2026?i={token}"), None).await.unwrap();
+    let (status, again) = post(opened["token"].as_str().unwrap().to_string()).await;
+    assert_eq!((status, again["replayed"].clone()), (200, json!(true)), "{again}");
+    assert_eq!(t.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", fid).await, 1);
+    // Reminders go to every invitation, answered or not: what was sent says nothing of who answered.
+    t.exec("update e_form_invitation set sent_at = now() - interval '8 days', expires_at = now() + interval '6 days' where tenant_id = $1 and form = (select $2::uuid)", fid).await;
+    ferrum_app_forms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    let reminded = |id: Uuid| {
+        let t = t.clone();
+        async move { t.text("select reminders_sent::text from e_form_invitation where tenant_id = $1 and id = $2", id).await }
+    };
+    assert_eq!((reminded(asha_id).await, reminded(ravi["invitation"].as_str().unwrap().parse().unwrap()).await), ("1".to_string(), "1".to_string()));
+    // The groups can be asked for in results (and a small one is not shown).
+    let sum = t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary?rows=department&columns=mood"), None).await.unwrap().1;
+    assert_eq!(sum["crosstab"]["rows"], json!(["Ops"]), "{sum}");
 }
 
 // ───────────────────────────── definitions ─────────────────────────────

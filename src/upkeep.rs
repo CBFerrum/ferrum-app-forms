@@ -23,6 +23,9 @@ pub async fn run(k: &Kernel, tenant: Uuid) -> Result<()> {
         ("autoresponses", forget_throttles(k, &sys).await),
         ("rates", forget_rates(k, &sys).await),
         ("drafts", purge_drafts(k, &sys).await),
+        ("invitations sent", crate::invitation::send_scheduled(k, &sys).await),
+        ("invitations expired", crate::invitation::expire(k, &sys).await),
+        ("reminders", crate::invitation::remind(k, &sys).await),
     ];
     for (step, outcome) in steps {
         match outcome {

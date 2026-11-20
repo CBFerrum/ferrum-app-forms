@@ -100,6 +100,14 @@
     - {name: allow_edit, type: select, options: [No, Until Closed, For Days], default: No,
        description: "Respondents may change their response by the link they get after sending. Not on anonymous forms"}
     - {name: edit_days, type: int, min: 1, max: 365, description: "For Days: how long after sending a response may be changed"}
+    - {name: group_fields, type: data, max_length: 500,
+       description: "An anonymous survey's groups (department, location): keys an invitation's attributes may fill, so results can be split by them. Never filled from a link; results show no group under Forms Settings' minimum"}
+    - {name: survey_metric, type: select, options: [None, NPS, CSAT, CES], default: None,
+       description: "The score a survey gives back to the record it is about, read from the metric question: NPS 0-10, CSAT and CES the question's own scale"}
+    - {name: metric_question, type: data, max_length: 40, description: "The key of the rating or NPS question the score is read from"}
+    - {name: survey_cooldown_days, type: int, min: 0, max: 3650, description: "A person invited is not invited to this form again within this many days, whatever the event (0 or empty: no wait)"}
+    - {name: invitation_days, type: int, default: 14, min: 1, max: 365, description: "How long an invitation's link works"}
+    - {name: invitation_message, type: text, max_length: 2000, description: "Plain text put in the invitation mail"}
     - {name: languages, type: data, max_length: 200, description: "Other languages respondents may choose, as codes separated by commas (fr, ar, hi), at most ten. Publishing needs every text in each of them"}
     - {name: translations, type: json, hidden: true,
        description: "{language: {title, description, confirmation_message, closed_message, questions: {key: {label, help_text, options, matrix_rows}}}}. Options and rows translate their labels; what respondents choose is kept in the form's own language"}
@@ -173,6 +181,27 @@
         effect: transactional_action
         returns: {type: object, properties: {page: {type: string}, origins: {type: array, items: {type: string}}}}
         completion: "The workspace's Embedding for this form's page names exactly these sites; its next answer lets them show it in a frame"
+    - name: send_survey
+      label: Send a Survey
+      permission: write
+      hidden: true
+      condition: "doc.status == 'Published'"
+      params:
+        - {name: event_key, type: data, label: Event, required: true, description: "What the survey is about, as the caller names it (ticket-solved:<id>:<n>): one invitation per event and person"}
+        - {name: recipient_email, type: data, label: Email, description: "Who is asked: an address (or a user)"}
+        - {name: recipient_user, type: data, label: User, description: "The id of a workspace person, instead of an address"}
+        - {name: recipient_name, type: data, label: Name}
+        - {name: language, type: data, label: Language, description: "A language the form offers"}
+        - {name: subject_entity, type: data, label: About Entity, description: "The kind of record the survey is about (Ticket)"}
+        - {name: subject_id, type: data, label: About Record, description: "The id of that record"}
+        - {name: delivery, type: data, label: Delivery, description: "Email (default: Forms mails the link) or Link (the answer carries it back)"}
+        - {name: send_at, type: data, label: Send At, description: "When to send (RFC 3339); empty: now"}
+        - {name: attributes, type: text, label: Groups, description: "A JSON object of the form's group or hidden fields (department, location) copied onto the response, never the person"}
+        - {name: prefill, type: text, label: Prefill, description: "A JSON object of answers to show filled (not on an anonymous form)"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {invitation: {type: ["string", "null"], format: uuid, x-ferrum-link: FormInvitation}, status: {type: string, enum: [Scheduled, Sent, Already, Cooling]}, link: {type: ["string", "null"]}}}
+        completion: "The invitation exists and its mail is queued (or it waits for its time), or its link is returned; a second call for the same event and person answers Already, and a person asked lately is not asked again within the form's cooldown"
     - name: results
       label: Results
       permission: read
@@ -216,7 +245,8 @@
   form:
     - {label: Form, fields: [title, kind, status, slug, owner, description], tab: Form}
     - {label: Questions, fields: [questions], tab: Questions}
-    - {label: Responses, fields: [access, anonymous, opens_at, closes_at, response_limit, one_response_per, email_question, hidden_fields, allow_save, allow_edit, edit_days], tab: Settings}
+    - {label: Responses, fields: [access, anonymous, opens_at, closes_at, response_limit, one_response_per, email_question, hidden_fields, group_fields, allow_save, allow_edit, edit_days], tab: Settings}
+    - {label: Survey, collapsible: true, fields: [survey_metric, metric_question, survey_cooldown_days, invitation_days, invitation_message], tab: Settings}
     - {label: Spam Protection, collapsible: true, fields: [min_fill_seconds, proof_of_work, extra_check], tab: Settings}
     - {label: After Responding, fields: [confirmation_message, redirect_url, closed_message, notify_on_response, notify_users], tab: Settings}
     - {label: Autoresponse, collapsible: true, fields: [autoresponder, autoresponder_subject, autoresponder_message], tab: Settings}
@@ -259,6 +289,10 @@
     - {name: spam_reason, type: data, read_only: true, max_length: 200}
     - {name: ending, type: data, read_only: true, max_length: 40, description: "The key of the ending the respondent reached"}
     - {name: language, type: data, read_only: true, max_length: 20, description: "The language the form was shown in; empty: the form's own, and always on an anonymous form"}
+    - {name: invitation, type: link, to: FormInvitation, read_only: true, on_delete: set_null, description: "The survey invitation this answers; never set on an anonymous form"}
+    - {name: subject_entity, type: data, read_only: true, max_length: 63, in_filter: true, description: "The kind of record a survey was about"}
+    - {name: subject_id, type: data, read_only: true, max_length: 36}
+    - {name: metric_score, type: decimal, read_only: true, description: "The score the form's metric question gave (NPS 0-10; CSAT and CES the question's scale)"}
     - {name: record_entity, type: data, read_only: true, max_length: 63, label: Created Record Type}
     - {name: record_id, type: data, read_only: true, max_length: 36, label: Created Record}
     - {name: record_error, type: text, read_only: true, description: Why the record could not be created}
@@ -267,8 +301,8 @@
     - {name: revision, type: int, read_only: true, description: "How many times the respondent changed it (by its edit link); 0 or empty: never"}
     - {name: edited_at, type: datetime, read_only: true}
     - {name: revisions, type: table, of: FormResponseRevision, description: "The answers each change replaced"}
-  unique: [[form, session]]
-  indexes: [[form, submitted_at], [form, status]]
+  unique: [[form, session], [form, invitation]]
+  indexes: [[form, submitted_at], [form, status], [subject_entity, subject_id]]
   actions:
     - name: mark_reviewed
       label: Mark Reviewed
@@ -361,6 +395,49 @@
     - {name: expires_at, type: datetime, read_only: true, in_list: true}
   indexes: [[form, expires_at]]
   list: {columns: [form, expires_at], sort: expires_at desc}
+
+- name: FormInvitation
+  label: Survey Invitation
+  label_plural: Survey Invitations
+  kind: master
+  module: forms
+  icon: send
+  title_field: form_title
+  owner_fields: [form_owner]
+  description: "One person asked to answer a survey about one event. Made by the Send a Survey operation, one per form, event and person; its link is signed. On an anonymous survey it is never changed when answered."
+  fields:
+    - {name: form, type: link, to: Form, required: true, read_only: true, on_delete: cascade, in_list: true, in_filter: true}
+    - {name: form_title, type: data, read_only: true, max_length: 200}
+    - {name: form_owner, type: email, read_only: true, hidden: true}
+    - {name: event_key, type: data, required: true, read_only: true, max_length: 200, in_list: true, description: "The event, as the caller names it (ticket-solved:<id>:<n>)"}
+    - {name: recipient_key, type: data, required: true, read_only: true, hidden: true, max_length: 300, description: "email:<lower-case address> or user:<id>"}
+    - {name: recipient_email, type: email, read_only: true, in_list: true}
+    - {name: recipient_name, type: data, read_only: true, max_length: 200}
+    - {name: recipient_user, type: data, read_only: true, max_length: 36}
+    - {name: language, type: data, read_only: true, max_length: 20}
+    - {name: subject_entity, type: data, read_only: true, max_length: 63, in_filter: true}
+    - {name: subject_id, type: data, read_only: true, max_length: 36}
+    - {name: delivery, type: select, options: [Email, Link], default: Email, read_only: true}
+    - {name: status, type: select, options: [Scheduled, Sent, Answered, Cancelled, Expired], read_only: true, in_list: true, in_filter: true,
+       description: "An anonymous survey's invitations never show Answered"}
+    - {name: send_at, type: datetime, read_only: true}
+    - {name: sent_at, type: datetime, read_only: true}
+    - {name: expires_at, type: datetime, read_only: true}
+    - {name: attributes, type: json, read_only: true, description: "Groups results may be split by (department, location): copied onto the response, never the person"}
+    - {name: prefill, type: json, read_only: true, hidden: true}
+    - {name: reminders_sent, type: int, read_only: true, hidden: true}
+  unique: [[form, event_key, recipient_key]]
+  indexes: [[status, send_at], [subject_entity, subject_id], [form, recipient_key, created_at]]
+  actions:
+    - name: cancel
+      label: Cancel
+      permission: write
+      condition: "doc.status == 'Scheduled' || doc.status == 'Sent'"
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {status: {type: string}}}
+        completion: "The invitation's link no longer opens the form and it is never reminded"
+  list: {columns: [form, event_key, recipient_email, status, expires_at], sort: created_at desc}
 
 - name: FormsSettings
   label: Forms Settings

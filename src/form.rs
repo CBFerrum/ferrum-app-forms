@@ -93,6 +93,11 @@ impl FormView {
         hidden_keys(&self.doc)
     }
 
+    /// The groups an anonymous survey's invitations may fill (`group_fields`, comma-separated keys).
+    pub fn group_keys(&self) -> Vec<String> {
+        s(&self.doc, "group_fields").unwrap_or_default().split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect()
+    }
+
     pub fn flag(&self, k: &str) -> bool {
         b(&self.doc, k)
     }
@@ -438,6 +443,24 @@ impl DocHook for FormHook {
                 errors.push(FieldError::new("hidden_fields", format!("'{k}' is a question's key already")));
             }
         }
+        for k in view.group_keys() {
+            if !valid_key(&k) {
+                errors.push(FieldError::new("group_fields", format!("'{k}' is not a key: a-z, 0-9 and _, starting with a letter")));
+            } else if view.def.question(&k).is_some() || view.hidden_keys().contains(&k) {
+                errors.push(FieldError::new("group_fields", format!("'{k}' is a question's or a hidden field's key already")));
+            }
+        }
+        match (view.text("survey_metric"), view.text("metric_question")) {
+            (Some(metric @ ("NPS" | "CSAT" | "CES")), key) => match key.and_then(|k| view.def.question(k)) {
+                None => errors.push(FieldError::new("metric_question", format!("choose the question the {metric} is read from"))),
+                Some(q) if metric == "NPS" && q.kind != Kind::Nps => errors.push(FieldError::new("metric_question", "the NPS is read from an NPS question")),
+                Some(q) if metric != "NPS" && q.kind != Kind::Rating => {
+                    errors.push(FieldError::new("metric_question", "CSAT and CES are read from a rating question"))
+                }
+                _ => {}
+            },
+            _ => {}
+        }
         if let Some(check) = s(doc, "extra_check")
             && crate::guard::find(check).is_none()
         {
@@ -638,6 +661,14 @@ impl DocHook for FormHook {
                 copy.insert("title".into(), json!(title));
                 let created = hc.kernel.insert_tx(hc.ctx, hc.tx, "Form", copy).await?;
                 Ok(Some(json!({"entity": "Form", "id": created.get("id"), "slug": created.get("slug")})))
+            }
+            "send_survey" => {
+                let view = FormView::from_doc(doc.clone(), zone(&hc.ctx.schema.timezone))?;
+                // Forms' key and the page's address are asked for beside the action's transaction (the vault and the
+                // workspace's link host answer on connections of their own), as `prefill_link` does.
+                let key = crate::keys::current(hc.kernel, hc.ctx.tenant, crate::keys::INVITATIONS).await?;
+                let base = crate::site::page_link(hc.kernel, hc.ctx.tenant, &view.slug, "?i=").await?;
+                Ok(Some(crate::invitation::send(hc.kernel, hc.ctx, hc.tx, &view, params, &base, &key).await?))
             }
             "results" => {
                 let text = |k: &str| params.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());

@@ -428,7 +428,7 @@ pub async fn readable_form(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form: Uuid) -> Re
     FormView::from_doc(doc, zone(&ctx.schema.timezone))
 }
 
-type Row = (Uuid, DateTime<Utc>, Option<Value>, Option<i64>, Option<Decimal>, Option<Decimal>, Option<String>);
+type Row = (Uuid, DateTime<Utc>, Option<Value>, Option<i64>, Option<Decimal>, Option<Decimal>, Option<String>, Option<Value>);
 
 /// Feeds every readable, non-spam response of the form within `span` that meets `conds` to `summary` (and to the
 /// cross-tab, when there is one), in batches.
@@ -444,7 +444,7 @@ async fn summarize(
     let tz = zone(&ctx.schema.timezone);
     let mut after: Option<(DateTime<Utc>, Uuid)> = None;
     loop {
-        let mut qb = responses_of(ctx, "a.id, a.created_at, a.answers, a.completion_seconds, a.score, a.max_score, a.quiz_result", form.id)?;
+        let mut qb = responses_of(ctx, "a.id, a.created_at, a.answers, a.completion_seconds, a.score, a.max_score, a.quiz_result, a.hidden", form.id)?;
         qb.push(" and a.status <> 'Spam'");
         within(&mut qb, span, tz);
         if let Some((ts, rid)) = after {
@@ -452,15 +452,23 @@ async fn summarize(
         }
         qb.push(" order by a.created_at, a.id limit ").push_bind(BATCH);
         let rows: Vec<Row> = qb.build_query_as().fetch_all(&mut **tx).await?;
-        for (_, _, answers, seconds, score, max, result) in &rows {
+        for (_, _, answers, seconds, score, max, result, hidden) in &rows {
             let empty = Map::new();
             let answers = answers.as_ref().and_then(Value::as_object).unwrap_or(&empty);
-            if !filter::matches(conds, answers) {
+            // What filters and cross-tabs read: the answers and the hidden and group values a response keeps (a key is
+            // never both a question's and one of those).
+            let mut seen = answers.clone();
+            if let Some(h) = hidden.as_ref().and_then(Value::as_object) {
+                for (key, v) in h {
+                    seen.entry(key.clone()).or_insert_with(|| v.clone());
+                }
+            }
+            if !filter::matches(conds, &seen) {
                 continue;
             }
             summary.add(&form.def, answers, *seconds, score.zip(*max), result.as_deref());
             if let Some((rq, cq, tab)) = cross.as_mut() {
-                tab.add(rq, cq, answers);
+                tab.add(rq, cq, &seen);
             }
         }
         match rows.last() {
@@ -523,11 +531,26 @@ async fn views(tx: &mut Tx, tenant: Uuid, form: Uuid, span: Option<Span>) -> Res
 }
 
 /// A question a cross-tab may count by: one with choices, a rating or a yes/no.
-fn cross_question<'a>(form: &'a FormView, key: &str, field: &str) -> Result<&'a Question> {
+fn cross_question(form: &FormView, key: &str, field: &str) -> Result<Question> {
+    if form.group_keys().iter().chain(form.hidden_keys().iter()).any(|g| g == key) {
+        // A group (department, location): counted by its text, in the order met.
+        return Ok(Question::blank(key.to_string(), Kind::ShortText));
+    }
     let q = form.def.question(key).ok_or_else(|| Error::field(field, format!("'{key}' is not a question of this form")))?;
     match q.kind {
-        Kind::Select | Kind::Dropdown | Kind::MultiSelect | Kind::Likert | Kind::Checkbox | Kind::Rating | Kind::Nps => Ok(q),
-        _ => Err(Error::field(field, format!("'{key}' has no choices to count by: use a choice, a rating or a yes/no question"))),
+        Kind::Select | Kind::Dropdown | Kind::MultiSelect | Kind::Likert | Kind::Checkbox | Kind::Rating | Kind::Nps => Ok(q.clone()),
+        _ => Err(Error::field(field, format!("'{key}' has no choices to count by: use a choice, a rating, a yes/no question or a group"))),
+    }
+}
+
+/// What the form's metric (NPS, CSAT, CES) reads in these results: its value, and for the NPS the three groups.
+fn metric_json(form: &FormView, questions: &[Value]) -> Value {
+    let Some(kind) = form.text("survey_metric").filter(|m| *m != "None") else { return Value::Null };
+    let Some(q) = form.text("metric_question").and_then(|k| questions.iter().find(|q| q["key"] == json!(k))) else { return Value::Null };
+    if kind == "NPS" {
+        json!({"kind": kind, "value": q["nps"], "promoters": q["promoters"]["count"], "passives": q["passives"]["count"], "detractors": q["detractors"]["count"], "answered": q["answered"]})
+    } else {
+        json!({"kind": kind, "value": q["average"], "answered": q["answered"]})
     }
 }
 
@@ -556,7 +579,8 @@ pub async fn summary(
     cross: Option<(&str, &str)>,
 ) -> Result<Value> {
     let form = readable_form(k, ctx, tx, form_id).await?;
-    let conds = filter::parse_filter(&form.def, filter_text)?;
+    let groups: Vec<String> = form.group_keys().into_iter().chain(form.hidden_keys()).collect();
+    let conds = filter::parse_filter(&form.def, &groups, filter_text)?;
     let qs = match cross {
         Some((r, c)) => Some((cross_question(&form, r, "rows")?, cross_question(&form, c, "columns")?)),
         None => None,
@@ -564,8 +588,9 @@ pub async fn summary(
     let min = if form.anonymous { Some(min_group(tx, ctx.tenant).await?) } else { None };
     let mut sum = Summary::new(&form.def);
     let mut tab = Crosstab::default();
-    summarize(ctx, tx, &form, span, &conds, &mut sum, qs.map(|(r, c)| (r, c, &mut tab))).await?;
+    summarize(ctx, tx, &form, span, &conds, &mut sum, qs.as_ref().map(|(r, c)| (r, c, &mut tab))).await?;
     let responses = sum.responses();
+    let questions = sum.questions(&form.def);
     let narrowed = !conds.is_empty() || qs.is_some();
     let suppressed = narrowed && min.is_some_and(|m| responses > 0 && responses < m);
     let today = ctx.today();
@@ -597,8 +622,9 @@ pub async fn summary(
         "completion_time": if suppressed { Value::Null } else { sum.completion_time() },
         "quiz": if form.quiz && !suppressed { sum.quiz() } else { Value::Null },
         "trend": trend,
-        "questions": if suppressed { vec![] } else { sum.questions(&form.def) },
-        "crosstab": match qs { Some((r, c)) if !suppressed => tab.json(r, c, min), _ => Value::Null },
+        "questions": if suppressed { vec![] } else { questions.clone() },
+        "crosstab": match &qs { Some((r, c)) if !suppressed => tab.json(r, c, min), _ => Value::Null },
+        "metric": if suppressed { Value::Null } else { metric_json(&form, &questions) },
     }))
 }
 
@@ -665,6 +691,7 @@ type ExportRow = (
     Option<Decimal>,
     Option<String>,
     Option<Value>,
+    Option<Value>,
 );
 
 /// What an export holds before it is written as a file: a header, which columns hold numbers, and the rows as text.
@@ -695,7 +722,8 @@ pub async fn export_table(
     {
         return Err(Error::field("status", "use New, Reviewed or Spam"));
     }
-    let conds = filter::parse_filter(&form.def, filter_text)?;
+    let groups: Vec<String> = form.group_keys().into_iter().chain(form.hidden_keys()).collect();
+    let conds = filter::parse_filter(&form.def, &groups, filter_text)?;
     if form.anonymous && !conds.is_empty() {
         return Err(Error::field("filter", "an anonymous form's export takes no filter: the few responses that meet one could single out who sent them"));
     }
@@ -726,7 +754,7 @@ pub async fn export_table(
         let mut qb = responses_of(
             ctx,
             "a.id, a.created_at, a.number, a.submitted_at, a.status, a.source, a.respondent_email, a.respondent_name, \
-             a.completion_seconds, a.score, a.max_score, a.quiz_result, a.answers",
+             a.completion_seconds, a.score, a.max_score, a.quiz_result, a.answers, a.hidden",
             form.id,
         )?;
         match status {
@@ -742,7 +770,13 @@ pub async fn export_table(
         for r in &batch {
             let empty = Map::new();
             let answers = r.12.as_ref().and_then(Value::as_object).unwrap_or(&empty);
-            if !filter::matches(&conds, answers) {
+            let mut seen = answers.clone();
+            if let Some(h) = r.13.as_ref().and_then(Value::as_object) {
+                for (key, v) in h {
+                    seen.entry(key.clone()).or_insert_with(|| v.clone());
+                }
+            }
+            if !filter::matches(&conds, &seen) {
                 continue;
             }
             if rows.len() == MAX_EXPORT {

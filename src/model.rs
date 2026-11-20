@@ -218,7 +218,7 @@ pub struct Question {
 }
 
 impl Question {
-    fn blank(key: String, kind: Kind) -> Question {
+    pub(crate) fn blank(key: String, kind: Kind) -> Question {
         Question {
             key,
             label: String::new(),

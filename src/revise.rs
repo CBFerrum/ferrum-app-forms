@@ -62,6 +62,9 @@ pub async fn revise(k: &Kernel, sys: &Ctx, form: &FormView, rid: Uuid, revision:
         patch.insert("ending".into(), json!(sub.ending));
         patch.insert("revision".into(), json!(stored + 1));
         patch.insert("edited_at".into(), json!(instant_value(Utc::now())));
+        // The survey's score is read again, and the caller who asked is told the answer changed (the next revision).
+        let score = crate::invitation::metric(form, &sub.answers);
+        patch.insert("metric_score".into(), score.map_or(Value::Null, decimal_value));
         patch.insert("revisions".into(), Value::Array(revisions));
         if form.quiz {
             let g = grade(&form.def, &sub, form.passing_score);
@@ -69,7 +72,11 @@ pub async fn revise(k: &Kernel, sys: &Ctx, form: &FormView, rid: Uuid, revision:
             patch.insert("max_score".into(), decimal_value(g.max));
             patch.insert("quiz_result".into(), json!(g.passed.map(|p| if p { "Passed" } else { "Failed" })));
         }
+        let invite = crate::invitation::of_response(k, sys, &mut tx, &resp).await?;
         let saved = k.update_tx(sys, &mut tx, "FormResponse", rid, patch, None).await?;
+        if let Some(inv) = &invite {
+            crate::invitation::announce(&mut tx, sys.tenant, form, inv, rid, stored + 1, score).await?;
+        }
         tx.commit().await?;
         Ok(saved)
     })

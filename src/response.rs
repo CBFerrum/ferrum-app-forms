@@ -5,6 +5,7 @@
 
 use crate::answers::{self, Submission, Upload, display, evaluate, grade, instant_value, zone};
 use crate::form::{FormView, OnePer};
+use crate::invitation::Invite;
 use crate::keys;
 use crate::mapping;
 use crate::token::{self, Session};
@@ -66,6 +67,8 @@ pub struct Incoming<'a> {
     pub draft: Option<&'a str>,
     /// The language the form was shown in, when it offers it (`lang::chosen`).
     pub language: Option<&'a str>,
+    /// The survey invitation these answers come through (its link was checked).
+    pub invitation: Option<&'a Invite>,
 }
 
 /// A checked response, ready to write.
@@ -77,6 +80,8 @@ struct Prepared {
     session_claim: Option<String>,
     spam: bool,
     draft: Option<String>,
+    /// The invitation: answered once, by a claim made in the response's transaction.
+    invite: Option<Invite>,
 }
 
 enum Written {
@@ -94,7 +99,16 @@ fn sent_at(form: &FormView, now: DateTime<Utc>, tz: Tz) -> DateTime<Utc> {
 
 fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<Utc>, tz: Tz) -> Result<Prepared> {
     let answer_email = form.email_question.as_ref().and_then(|k| sub.answers.get(k)).and_then(Value::as_str).map(str::to_lowercase);
-    let email = inc.respondent.email.clone().map(|e| e.to_lowercase()).or(answer_email);
+    // A survey that names its people knows who it asked; an anonymous one keeps nothing of its invitations but their groups.
+    let invited = inc.invitation.filter(|_| !form.anonymous);
+    let email = inc
+        .respondent
+        .email
+        .clone()
+        .map(|e| e.to_lowercase())
+        .or(answer_email)
+        .or_else(|| invited.and_then(|i| i.recipient_email.as_ref()).map(|e| e.to_lowercase()));
+    let metric = crate::invitation::metric(form, &sub.answers);
     let spam_reason = match (inc.source, inc.session) {
         (Source::Manual, _) => None,
         _ if inc.honeypot => Some("the hidden honeypot field was filled"),
@@ -129,11 +143,15 @@ fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<U
         "source": inc.source.label(),
         "submitted_at": instant_value(sent_at(form, now, tz)),
         "respondent_email": if keep { email } else { None },
-        "respondent_name": if keep { inc.respondent.name.clone() } else { None },
+        "respondent_name": if keep { inc.respondent.name.clone().or_else(|| invited.and_then(|i| i.recipient_name.clone())) } else { None },
         "respondent_user": if keep { inc.respondent.user.map(|u| u.to_string()) } else { None },
         "answers": Value::Object(sub.answers),
         // An anonymous form keeps no link values, no time taken and no session: each could single someone out.
-        "hidden": if inc.hidden.is_empty() || !keep { Value::Null } else { Value::Object(inc.hidden.clone()) },
+        "hidden": kept_hidden(form, inc),
+        "invitation": invited.map(|i| i.id.to_string()),
+        "subject_entity": invited.and_then(|i| i.subject_entity.clone()),
+        "subject_id": invited.and_then(|i| i.subject_id.clone()),
+        "metric_score": metric.map(decimal_value),
         "signed_hidden": if inc.signed.is_empty() || !keep { Value::Null } else { json!(inc.signed) },
         "completion_seconds": inc.session.filter(|_| keep).map(|sess| (now.timestamp() - sess.issued).max(0)),
         "ip_hash": inc.client_ip.filter(|_| keep).zip(inc.hashes).map(|(ip, key)| token::ip_hash(key, ip)),
@@ -156,7 +174,33 @@ fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<U
     }
     let doc = doc.as_object().cloned().ok_or_else(|| Error::internal("response is not an object"))?;
     let session_claim = inc.session.filter(|_| !keep).map(|sess| format!("session:{}", sess.id()));
-    Ok(Prepared { doc, uploads: sub.uploads, claim, session_claim, spam, draft: inc.draft.filter(|_| !spam).map(str::to_string) })
+    Ok(Prepared {
+        doc,
+        uploads: sub.uploads,
+        claim,
+        session_claim,
+        spam,
+        draft: inc.draft.filter(|_| !spam).map(str::to_string),
+        invite: inc.invitation.filter(|_| !spam).cloned(),
+    })
+}
+
+/// The hidden values a response keeps: a link's (never on an anonymous form) and the groups an invitation named
+/// (a survey's department or location; on an anonymous one only its group fields, which no link can fill).
+fn kept_hidden(form: &FormView, inc: &Incoming<'_>) -> Value {
+    let mut kept = if form.anonymous { Map::new() } else { inc.hidden.clone() };
+    if let Some(i) = inc.invitation {
+        let mut allowed = form.group_keys();
+        if !form.anonymous {
+            allowed.extend(form.hidden_keys());
+        }
+        for (k, v) in &i.attributes {
+            if allowed.contains(k) {
+                kept.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+    if kept.is_empty() { Value::Null } else { Value::Object(kept) }
 }
 
 /// The response of a form session, if one was already written.
@@ -254,6 +298,31 @@ async fn write(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, p: &Prepared
             return Ok(Written::Replay(None));
         }
     }
+    if let Some(inv) = &p.invite {
+        // Once per invitation: the claim goes in the response's transaction, so two answers at once are one. On an
+        // anonymous survey this claim is all that says someone answered: it has no time and no response.
+        let fresh = sqlx::query("insert into forms_claim (tenant_id, form_id, claim) values ($1, $2, $3) on conflict do nothing")
+            .bind(tenant)
+            .bind(form.id)
+            .bind(format!("invite:{}", inv.id))
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+        if fresh == 0 {
+            return Ok(Written::Replay(None));
+        }
+        if !form.anonymous {
+            // A cancelled or expired invitation refuses an answer already on its way: its row is held while this one is written.
+            let status: Option<String> = sqlx::query_scalar("select status from e_form_invitation where tenant_id = $1 and id = $2 for update")
+                .bind(tenant)
+                .bind(inv.id)
+                .fetch_optional(&mut **tx)
+                .await?;
+            if !matches!(status.as_deref(), Some("Sent" | "Answered")) {
+                return Err(Error::NotFound("this survey link has expired, or was withdrawn".into()));
+            }
+        }
+    }
     let mut count = None;
     if p.spam {
         let recent: i64 = sqlx::query_scalar(
@@ -308,6 +377,13 @@ async fn write(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, p: &Prepared
         .bind(rid)
         .execute(&mut **tx)
         .await?;
+    }
+    if let Some(inv) = p.invite.as_ref().filter(|_| !form.anonymous) {
+        let mut v = Doc::new();
+        v.insert("status".into(), json!("Answered"));
+        k.set_values_tx(sys, tx, "FormInvitation", inv.id, v).await?;
+        let score = s(&p.doc, "metric_score").and_then(|v| v.parse::<Decimal>().ok());
+        crate::invitation::announce(tx, tenant, form, inv, rid, 0, score).await?;
     }
     // The answers were sent: the draft they finished goes with them, or never.
     if let Some(token) = &p.draft {
@@ -411,6 +487,7 @@ pub async fn enter(
         hashes: None,
         draft: None,
         language: None,
+        invitation: None,
     };
     let p = prepare(form, &inc, sub, Utc::now(), zone(&ctx.schema.timezone))?;
     let files = store_files(k, &sys, &p.uploads).await?;
@@ -928,6 +1005,7 @@ mod tests {
             hashes: Some(&[1; 32]),
             draft: None,
             language: None,
+            invitation: None,
         }
     }
 

@@ -9,13 +9,14 @@ modules:
     label: Forms
     icon: clipboard-list
     order: 55
-    items: [Form, FormResponse, FormTemplate, FormDraft, FormsSettings, report:forms_overview, report:form_question_summary, report:form_response_trend]
+    items: [Form, FormResponse, FormTemplate, FormDraft, FormInvitation, FormsSettings, report:forms_overview, report:form_question_summary, report:form_response_trend]
 
 # What a personal-data request exports and erases for a respondent (their email): who answered and
 # their answers.
 personal_data:
   - {entity: FormResponse, match: respondent_email, erase: [respondent_email, respondent_name, respondent_user, answers, hidden, quiz_detail, ip_hash, revisions]}
   - {entity: FormDraft, match: email, erase: [email, respondent_user, answers, hidden]}
+  - {entity: FormInvitation, match: recipient_email, erase: [recipient_email, recipient_name, recipient_user, prefill, attributes]}
 roles:
   - name: Forms Manager
     description: Every form and every response, form ownership and the Forms settings.
@@ -25,15 +26,27 @@ roles:
       - {entity: FormsSettings, read: true, write: true, create: true}
       - {entity: FormTemplate, read: true, write: true, create: true, delete: true}
       - {entity: FormDraft, read: true, delete: true}
+      - {entity: FormInvitation, read: true, write: true, export: true}
   - name: Forms User
     description: Builds forms, surveys and quizzes and works the responses of the forms they own (created, or named as owner).
     permissions:
       - {entity: Form, read: true, write: true, create: true, delete: true, export: true, if_owner: true, read_groups: [ownership]}
       - {entity: FormResponse, read: true, write: true, delete: true, export: true, if_owner: true}
       - {entity: FormTemplate, read: true}
+      - {entity: FormInvitation, read: true, write: true, if_owner: true}
 handover:
   - {entity: Form, field: owner, where: {status: [Draft, Published]}}
   - {entity: FormResponse, field: form_owner, where: {status: New}}
+
+# What other apps hear of surveys (docs/guides/06): ids, scores and the event they named, never an answer or a person's name.
+events:
+  - name: survey_answered
+    label: Survey answered
+    entity: FormResponse
+    payload: {type: object, required: [form, invitation, response, revision],
+              properties: {form: {type: string, format: uuid}, invitation: {type: string, format: uuid}, response: {type: string, format: uuid},
+                           revision: {type: integer}, subject_entity: {type: [string, "null"]}, subject_id: {type: [string, "null"]},
+                           event_key: {type: string}, metric: {type: [string, "null"]}, metric_score: {type: [string, "null"]}}}
 
 # What Forms sends a respondent (Settings > Messages edits the wording).
 messages:
@@ -47,6 +60,26 @@ messages:
         email:
           subject: "Finish {{ values.form_title }} when you are ready"
           body: "<p>Your answers to {{ values.form_title }} are kept until {{ values.expires_on }}.</p><p><a href=\"{{ values.link }}\">Finish the form</a></p><p>Anyone with this link can see and change those answers: keep it to yourself.</p>"
+  - key: forms.survey_invitation
+    label: "To a person: a survey to answer"
+    category: operational
+    channels: [email]
+    values: [form_title, link, message, expires_on]
+    languages:
+      en:
+        email:
+          subject: "{{ values.form_title }}"
+          body: "{% if values.message %}<p>{{ values.message }}</p>{% endif %}<p><a href=\"{{ values.link }}\">Answer the survey</a> (until {{ values.expires_on }}).</p>"
+  - key: forms.survey_reminder
+    label: "To a person: a reminder to answer a survey"
+    category: operational
+    channels: [email]
+    values: [form_title, link, expires_on]
+    languages:
+      en:
+        email:
+          subject: "Reminder: {{ values.form_title }}"
+          body: "<p>A reminder to answer <b>{{ values.form_title }}</b> before {{ values.expires_on }}: <a href=\"{{ values.link }}\">answer the survey</a>.</p><p>If you have answered already, thank you.</p>"
   - key: forms.edit_link
     label: "To a respondent: link to change a response"
     category: operational

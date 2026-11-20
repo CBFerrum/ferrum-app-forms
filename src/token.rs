@@ -177,6 +177,38 @@ pub async fn checked_edit(k: &Kernel, tenant: Uuid, token: &str) -> Result<Optio
     }
 }
 
+fn invitation_message(invitation: Uuid) -> Vec<u8> {
+    [b"ferrum-forms-invitation:".as_slice(), invitation.as_bytes()].concat()
+}
+
+/// The link in a survey invitation: the invitation and the MAC under Forms' key, in the 60-byte layout the other links
+/// have (the eight bytes where they hold a time are zero: how long it works is the invitation's `expires_at`, checked
+/// when it is used, so the same invitation always has the same link).
+pub fn invitation_token(key: &[u8], version: i32, invitation: Uuid) -> String {
+    let mut out = Vec::with_capacity(60);
+    out.extend_from_slice(invitation.as_bytes());
+    out.extend_from_slice(&[0u8; 8]);
+    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(&keys::mac(key, &invitation_message(invitation)));
+    URL_SAFE_NO_PAD.encode(out)
+}
+
+fn read_invitation(token: &str) -> Option<Signed<Uuid>> {
+    let raw = URL_SAFE_NO_PAD.decode(token.trim()).ok()?;
+    let version = version_at(&raw, 24)?;
+    let invitation = Uuid::from_slice(&raw[..16]).ok()?;
+    let tag = raw[raw.len() - 32..].to_vec();
+    Some(Signed { value: invitation, version, message: invitation_message(invitation), tag })
+}
+
+/// The invitation a link names, if Forms signed it.
+pub async fn checked_invitation(k: &Kernel, tenant: Uuid, token: &str) -> Result<Option<Uuid>> {
+    match read_invitation(token) {
+        Some(signed) => signed.checked(k, tenant, keys::INVITATIONS).await,
+        None => Ok(None),
+    }
+}
+
 /// A keyed hash of the sender's IP address (128 bits, hex): equal addresses match, none is stored.
 pub fn ip_hash(key: &[u8], ip: &str) -> String {
     hex::encode(&keys::mac(key, &[b"ferrum-forms-ip:".as_slice(), ip.trim().as_bytes()].concat())[..16])
@@ -332,6 +364,21 @@ mod tests {
         // A result link is not an edit link: the purposes are signed apart.
         assert_eq!(ours(&k, read_edit(&result_token(&k, 1, r, 7_000))), None);
         assert!(read_edit("short").is_none());
+    }
+
+    #[test]
+    fn an_invitation_link_is_the_same_each_time_and_cannot_be_forged() {
+        let k = [8u8; 32];
+        let i = Uuid::now_v7();
+        let t = invitation_token(&k, 1, i);
+        assert_eq!(t, invitation_token(&k, 1, i), "the same invitation, the same link");
+        assert_eq!(ours(&k, read_invitation(&t)), Some(i));
+        assert_eq!(ours(&[9u8; 32], read_invitation(&t)), None, "another workspace's key");
+        let mut other = URL_SAFE_NO_PAD.decode(&t).unwrap();
+        other[..16].copy_from_slice(Uuid::now_v7().as_bytes());
+        assert_eq!(ours(&k, read_invitation(&URL_SAFE_NO_PAD.encode(&other))), None, "another invitation");
+        assert_eq!(ours(&k, read_invitation(&edit_token(&k, 1, i, 0))), None, "an edit link is not an invitation");
+        assert!(read_invitation("short").is_none());
     }
 
     #[test]
