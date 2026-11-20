@@ -17,6 +17,11 @@ export function resultPath(tenant: string, slug: string, token: string): string 
   return `${formPath(tenant, slug)}/result/${encodeURIComponent(token)}`;
 }
 
+/** The address of the page that changes a response the respondent sent. */
+export function editPath(tenant: string, slug: string, token: string): string {
+  return `${formPath(tenant, slug)}/edit/${encodeURIComponent(token)}`;
+}
+
 export const loginPath = (next: string) => `/login?next=${encodeURIComponent(next)}`;
 
 /** Where to send people after they answer: a web address only. */

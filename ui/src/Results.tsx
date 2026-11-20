@@ -15,6 +15,7 @@ import { type FormDoc, STATUS_LABEL, STATUS_TONE, type Status } from "./formdoc"
 import { type Asked, askedOf, Responses } from "./Responses";
 import { duration, percent, presets, presetOf, presetRange, type Summary } from "./stats";
 import { copy, linkOf } from "./Share";
+import { CrosstabTable, filterOf, SliceBar, sliceOf } from "./Slice";
 
 const day = (v: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
 
@@ -33,9 +34,13 @@ export function ResultsRoute() {
   const meta = useEntityMeta("FormResponse").data;
 
   const doc = useQuery({ queryKey: ["forms", "doc", id], queryFn: ({ signal }) => api.get<FormDoc>(docPath("Form", id), undefined, signal) });
+  // Narrowed by an answer, and counted across two questions, when the address says so.
+  const slice = sliceOf(sp);
+  const filter = filterOf(slice);
+  const crossing = slice.rows && slice.columns && slice.rows !== slice.columns;
   const summary = useQuery({
-    queryKey: ["forms", "summary", id, from, to],
-    queryFn: ({ signal }) => api.get<Summary>(`/api/app/forms/forms/${id}/summary`, { from, to }, signal),
+    queryKey: ["forms", "summary", id, from, to, filter, crossing ? slice.rows : null, crossing ? slice.columns : null],
+    queryFn: ({ signal }) => api.get<Summary>(`/api/app/forms/forms/${id}/summary`, { from, to, filter, rows: crossing ? slice.rows : undefined, columns: crossing ? slice.columns : undefined }, signal),
   });
   useShellTitle(doc.data ? t("Results: {value}", { value: String(doc.data.title ?? "") }) : t("Results"));
 
@@ -71,9 +76,12 @@ export function ResultsRoute() {
   const slug = typeof form.slug === "string" ? form.slug : "";
   const s = summary.data;
   const preset = presetOf(from, to, today);
-  const exportCsv = async () => {
+  // The groups a response may keep (an invitation's department, a link's source): filters and cross-tabs read them too.
+  const groups = [String(form.group_fields ?? ""), String(form.hidden_fields ?? "")].flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
+  const exportAs = async (ext: "csv" | "xlsx") => {
     try {
-      await download(`/api/app/forms/forms/${id}/export.csv`, "responses.csv", { from, to, status: status || undefined });
+      // An anonymous form's export takes no filter: the few responses that meet one could point to a person.
+      await download(`/api/app/forms/forms/${id}/export.${ext}`, `responses.${ext}`, { from, to, status: status || undefined, filter: form.anonymous === true ? undefined : filter });
     } catch (e) {
       toast(errorMessage(e), "error");
     }
@@ -101,10 +109,21 @@ export function ResultsRoute() {
               </Button>
             )}
             {can(meta?.permissions, "export") && (
-              <Button onClick={() => void exportCsv()}>
-                <Download size={16} aria-hidden="true" />
-                {t("Export")}
-              </Button>
+              <>
+                <Button onClick={() => void exportAs("csv")}>
+                  <Download size={16} aria-hidden="true" />
+                  {t("Export CSV")}
+                </Button>
+                <Button onClick={() => void exportAs("xlsx")}>
+                  <Download size={16} aria-hidden="true" />
+                  {t("Export spreadsheet")}
+                </Button>
+              </>
+            )}
+            {form.kind === "Survey" && (
+              <Link className="btn btn-default btn-md" to={`/b/${id}/invitations`}>
+                {t("Invitations")}
+              </Link>
             )}
             <Link className="btn btn-default btn-md" to={`/b/${id}`}>
               <Pencil size={16} aria-hidden="true" />
@@ -119,7 +138,7 @@ export function ResultsRoute() {
             onChange={(v) => set({ view: v === "responses" ? "responses" : null, open: null })}
             tabs={[
               { id: "summary", label: t("Summary") },
-              { id: "responses", label: <>{t("Responses")}{s ? <span className="fm-count">{s.responses}</span> : null}</> },
+              { id: "responses", label: <>{t("Responses")}{s ? <span className="fm-count">{s.responses ?? 0}</span> : null}</> },
             ]}
           />
         </div>
@@ -143,15 +162,21 @@ export function ResultsRoute() {
         </label>
       </div>
 
+      {view === "summary" && <SliceBar asked={asked} groups={groups} slice={slice} set={set} />}
+
       <TabPanel id="results" tab={view}>
         {view === "summary" ? (
           summary.error ? (
             <StatePanel kind="failed" error={summary.error} onRetry={() => void summary.refetch()} />
           ) : !s ? (
             <TableSkeleton columns={4} rows={2} />
+          ) : s.suppressed ? (
+            <StatePanel kind="no-matches" title={t("Too few responses to show")} onClear={() => set({ fq: null, fv: null, fo: null, xr: null, xc: null })} clearLabel={t("Show every response")}>
+              {t("An anonymous form shows no group of fewer than {minimum} responses: it could point to the people in it.", { minimum: s.minimum_group ?? 5 })}
+            </StatePanel>
           ) : s.responses === 0 && !s.spam ? (
-            from || to ? (
-              <StatePanel kind="no-matches" title={t("No responses in these days")} onClear={() => set({ from: null, to: null })} clearLabel={t("Look at all time")} />
+            from || to || filter ? (
+              <StatePanel kind="no-matches" title={t("No responses match")} onClear={() => set({ from: null, to: null, fq: null, fv: null, fo: null })} clearLabel={t("Look at all of them")} />
             ) : live && slug ? (
               <StatePanel
                 kind="empty"
@@ -180,7 +205,8 @@ export function ResultsRoute() {
           ) : (
             <>
               <StatGrid>
-                <Stat label={s.responses === 1 ? t("Response") : t("Responses")} value={s.responses} />
+                <Stat label={s.responses === 1 ? t("Response") : t("Responses")} value={s.responses ?? 0} />
+                {s.metric && s.metric.value !== null && <Stat label={s.metric.kind} value={s.metric.value} hint={t("{answered} answered", { answered: s.metric.answered })} />}
                 <Stat label={t("Opened it")} value={s.views} hint={t("people who opened the link")} />
                 <Stat label={t("Finished")} value={percent(s.completion_rate)} hint={t("of those who opened it")} />
                 <Stat label={t("Typical time")} value={duration(s.completion_time.median_seconds)} />
@@ -188,6 +214,7 @@ export function ResultsRoute() {
                 {s.quiz && s.quiz.passed + s.quiz.failed > 0 && <Stat label={t("Passed")} value={percent(s.quiz.pass_rate)} hint={t("{passed} of {value}", { passed: s.quiz.passed, value: s.quiz.passed + s.quiz.failed })} />}
                 {s.spam > 0 && <Stat label={t("Kept as spam")} value={s.spam} to="?view=responses&status=Spam" />}
               </StatGrid>
+              {s.crosstab && <CrosstabTable data={s.crosstab} minimum={s.minimum_group ?? null} />}
               <Trend trend={s.trend} />
               <div className="fm-qcards">
                 {s.questions.map((q, i) => (

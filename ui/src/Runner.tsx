@@ -31,6 +31,26 @@ export interface RunnerProps {
   preview?: boolean;
   /** The address of a quiz result for its token, to come back to. */
   resultLink?: (token: string) => string;
+  /** The answers kept for this respondent on the server, opened by the link they were given to finish. */
+  resumed?: { answers: Record<string, unknown>; page?: string | null } | null;
+  /** Keeps the answers so far on the server and gives the link to finish by (a form that allows it). */
+  later?: (answers: Record<string, unknown>, page: string, email: string) => Promise<{ link: string; mailed: boolean }>;
+  /** The address that changes a response, for its token (a form that allows it). */
+  editLink?: (token: string) => string;
+  /** The form's other languages: choosing one opens the form in it (none: its own). */
+  onLanguage?: (code: string | null) => void;
+}
+
+/** "Save and finish later": nothing yet, the email asked for, or saved (with the link). */
+type Later = null | { email: string; busy: boolean; link: string | null; mailed: boolean };
+
+/** A language by its own name, as the browser knows it. */
+function languageName(code: string): string {
+  try {
+    return new Intl.DisplayNames([code], { type: "language" }).of(code) ?? code;
+  } catch {
+    return code;
+  }
 }
 
 type Phase = { kind: "filling" } | { kind: "sending" } | { kind: "done"; receipt: Receipt } | { kind: "ended"; already: boolean; message: string };
@@ -39,12 +59,14 @@ const hide = (e: { currentTarget: HTMLElement }) => (e.currentTarget.hidden = tr
 
 const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function Runner({ form, prefill, zone, workspace, send, keep, preview, resultLink }: RunnerProps) {
+export function Runner({ form, prefill, zone, workspace, send, keep, preview, resultLink, resumed, later, editLink, onLanguage }: RunnerProps) {
   const base = useBase();
   const layout = form.layout ?? "pages";
-  const kept = useMemo(() => (keep && !preview ? loadDraft(keep.tenant, keep.slug) : null), [keep, preview]);
-  const [answers, setAnswers] = useState<Answers>(() => ({ ...initial(form, prefill ?? {}, zone), ...(kept?.answers ?? {}) }));
-  const [pageId, setPageId] = useState<string | null>(kept?.page ?? null);
+  // What the server kept for this person's link wins over what the tab kept.
+  const kept = useMemo(() => (keep && !preview && !resumed ? loadDraft(keep.tenant, keep.slug) : null), [keep, preview, resumed]);
+  const [answers, setAnswers] = useState<Answers>(() => ({ ...initial(form, { ...(prefill ?? {}), ...(resumed?.answers ?? {}) }, zone), ...(kept?.answers ?? {}) }));
+  const [pageId, setPageId] = useState<string | null>(resumed?.page ?? kept?.page ?? null);
+  const [laterState, setLaterState] = useState<Later>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [phase, setPhase] = useState<Phase>({ kind: "filling" });
   const [banner, setBanner] = useState<{ tone: "error" | "info"; text: ReactNode } | null>(null);
@@ -138,6 +160,21 @@ export function Runner({ form, prefill, zone, workspace, send, keep, preview, re
     setPageId(to.id);
   };
 
+  // Keeps what is answered so far on the server (checked answer by answer there; files are never kept).
+  const saveLater = async () => {
+    if (!later || !laterState) return;
+    setLaterState({ ...laterState, busy: true });
+    setBanner(null);
+    try {
+      const now = await payload(form, shown.map((s, i) => s && form.questions[i].type !== "file"), answers);
+      const saved = await later(now, page.id, laterState.email.trim());
+      setLaterState({ ...laterState, busy: false, link: saved.link, mailed: saved.mailed });
+    } catch (e) {
+      setLaterState({ ...laterState, busy: false });
+      setBanner({ tone: "error", text: e instanceof ApiError && e.status === 429 ? tr("Too many saves just now. Wait a moment, then try again.") : e instanceof ApiError && e.status === 409 ? tr("These answers were changed in another tab or window. Reload this page to see them.") : errorMessage(e) });
+    }
+  };
+
   const submit = async () => {
     setPhase({ kind: "sending" });
     setBanner(null);
@@ -227,6 +264,7 @@ export function Runner({ form, prefill, zone, workspace, send, keep, preview, re
           form={form}
           preview={preview}
           resultLink={phase.receipt.result_token && resultLink && !preview ? resultLink(phase.receipt.result_token) : undefined}
+          editLink={phase.receipt.edit_token && editLink && !preview ? editLink(phase.receipt.edit_token) : undefined}
           onAgain={() => {
             setAnswers(initial(form, prefill ?? {}, zone));
             setPageId(null);
@@ -271,6 +309,19 @@ export function Runner({ form, prefill, zone, workspace, send, keep, preview, re
             {form.theme.logo && <img className="fr-logo" src={form.theme.logo} alt={workspace ?? ""} onError={hide} />}
             <h1 className="fr-title">{isolate(form.title)}</h1>
             {form.description && <p className="fr-desc">{isolate(form.description)}</p>}
+            {onLanguage && !!form.languages?.length && (
+              <label className="fr-lang">
+                <span className="sr-only">{tr("Language")}</span>
+                <select className="select" value={form.language ?? ""} onChange={(e) => onLanguage(e.target.value || null)}>
+                  <option value="">{tr("Original language")}</option>
+                  {form.languages.map((code) => (
+                    <option key={code} value={code}>
+                      {isolate(languageName(code))}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {(form.anonymous || form.closes_at) && (
               <p className="fr-facts faint">
                 {form.anonymous && (
@@ -345,6 +396,46 @@ export function Runner({ form, prefill, zone, workspace, send, keep, preview, re
           <p className="fr-banner" data-tone={banner.tone} role={banner.tone === "error" ? "alert" : "status"}>
             {banner.text}
           </p>
+        )}
+        {later && !preview && (
+          <div className="fr-later">
+            {!laterState ? (
+              <button type="button" className="link-btn" onClick={() => setLaterState({ email: "", busy: false, link: null, mailed: false })}>
+                {tr("Save and finish later")}
+              </button>
+            ) : laterState.link ? (
+              <div className="fr-later-saved" role="status">
+                <p>{laterState.mailed ? tr("We sent the link to your email. Anyone with it can see your answers: keep it to yourself.") : tr("Your answers are saved. Anyone with this link can see them: keep it to yourself.")}</p>
+                <input className="input" readOnly value={laterState.link} aria-label={tr("Link to finish later")} onFocus={(e) => e.currentTarget.select()} />
+                <button
+                  type="button"
+                  className="btn btn-default btn-sm"
+                  onClick={() => {
+                    const link = laterState.link ?? "";
+                    navigator.clipboard?.writeText(link).then(
+                      () => setBanner({ tone: "info", text: tr("Link copied") }),
+                      () => setBanner({ tone: "info", text: link }),
+                    );
+                  }}
+                >
+                  {tr("Copy the link")}
+                </button>
+              </div>
+            ) : (
+              <div className="fr-later-form">
+                <label>
+                  <span>{tr("Your email, to send the link to (optional)")}</span>
+                  <input className="input" type="email" autoComplete="email" value={laterState.email} onChange={(e) => setLaterState({ ...laterState, email: e.target.value })} />
+                </label>
+                <button type="button" className="btn btn-default btn-sm" disabled={laterState.busy} aria-busy={laterState.busy || undefined} onClick={() => void saveLater()}>
+                  {laterState.busy ? tr("Saving…") : tr("Save")}
+                </button>
+                <button type="button" className="link-btn" disabled={laterState.busy} onClick={() => setLaterState(null)}>
+                  {tr("Cancel")}
+                </button>
+              </div>
+            )}
+          </div>
         )}
         <div className="fr-bar">
           {index > 0 && (

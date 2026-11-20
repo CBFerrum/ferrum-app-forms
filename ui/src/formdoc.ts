@@ -14,6 +14,15 @@ export interface MapRow {
   value: string;
 }
 
+/** One language's texts of a form (`translations` of the Form): what is shown, never what is kept. */
+export interface Lang {
+  title?: string;
+  description?: string;
+  confirmation_message?: string;
+  closed_message?: string;
+  questions?: Record<string, { label?: string; help_text?: string; options?: string[]; matrix_rows?: string[] }>;
+}
+
 /** The settings of a form (everything but its questions, status and history). */
 export interface Fields {
   title: string;
@@ -43,6 +52,22 @@ export interface Fields {
   reveal_answers: boolean;
   target_entity: string;
   field_map: MapRow[];
+  /** Coming back: unfinished answers kept on the server; changing a response after sending, and for how long. */
+  allow_save: boolean;
+  allow_edit: "No" | "Until Closed" | "For Days";
+  edit_days: number | null;
+  /** The other languages the form offers (codes, comma separated). */
+  languages: string;
+  /** Surveys: the score read back (NPS, CSAT, CES) and from which question; how long before a person is asked again; the invitation. */
+  survey_metric: "None" | "NPS" | "CSAT" | "CES";
+  metric_question: string;
+  survey_cooldown_days: number | null;
+  invitation_days: number | null;
+  invitation_message: string;
+  /** An anonymous survey's groups (department, location). */
+  group_fields: string;
+  /** The form's texts in its other languages, by language code. */
+  translations: Record<string, Lang>;
 }
 
 export interface Draft {
@@ -68,6 +93,16 @@ export interface FormDoc extends Record<string, unknown> {
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 const n = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
+
+/** The translations as the API sends them: an object, or its JSON text. */
+function translationsOf(v: unknown): Record<string, Lang> {
+  try {
+    const x = typeof v === "string" && v.trim() ? JSON.parse(v) : v;
+    return x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, Lang>) : {};
+  } catch {
+    return {};
+  }
+}
 
 export function fieldsOf(d: FormDoc): Fields {
   const pick = <T extends string>(v: unknown, ok: readonly T[], dflt: T): T => (ok.includes(v as T) ? (v as T) : dflt);
@@ -99,6 +134,17 @@ export function fieldsOf(d: FormDoc): Fields {
     reveal_answers: d.reveal_answers === true,
     target_entity: s(d.target_entity),
     field_map: list(d.field_map).map((r) => ({ target_field: s(r.target_field), question: s(r.question), value: s(r.value) })),
+    allow_save: d.allow_save === true,
+    allow_edit: pick(d.allow_edit, ["No", "Until Closed", "For Days"], "No"),
+    edit_days: n(d.edit_days),
+    languages: s(d.languages),
+    survey_metric: pick(d.survey_metric, ["None", "NPS", "CSAT", "CES"], "None"),
+    metric_question: s(d.metric_question),
+    survey_cooldown_days: n(d.survey_cooldown_days),
+    invitation_days: n(d.invitation_days),
+    invitation_message: s(d.invitation_message),
+    group_fields: s(d.group_fields),
+    translations: translationsOf(d.translations),
   };
 }
 
@@ -120,6 +166,9 @@ function out(key: keyof Fields, v: Fields[keyof Fields]): unknown {
     case "notify_on_response":
     case "autoresponder":
     case "reveal_answers":
+    case "allow_save":
+    case "allow_edit":
+    case "survey_metric":
       return v;
     case "notify_users":
       return (v as string[]).map((email) => ({ email }));

@@ -103,4 +103,43 @@ describe("the form a respondent fills in", () => {
     expect(out).toContain("Right answer: paris");
     expect(out).toContain("Copy a link to this result");
   });
+
+  it("offers to save and finish later only when the form allows it", () => {
+    const few = { ...form, anonymous: false, questions: form.questions.slice(0, 3) };
+    const later = async () => ({ link: "https://x/f?resume=r", mailed: false });
+    expect(html(few, { later })).toContain("Save and finish later");
+    expect(html(few)).not.toContain("Save and finish later");
+    expect(html(few, { later, preview: true })).not.toContain("Save and finish later");
+  });
+
+  it("starts from the answers the server kept for the link, over the form's own prefill", () => {
+    const few = { ...form, anonymous: false, questions: [q("name", "short_text"), q("story", "long_text")] };
+    const out = html(few, { prefill: { name: "Prefilled" }, resumed: { answers: { name: "Kept on the server" } } });
+    expect(out).toContain("Kept on the server");
+    expect(out).not.toContain("Prefilled");
+  });
+
+  it("shows the form's other languages, and options in the language chosen", () => {
+    const fr: PForm = {
+      ...form,
+      anonymous: false,
+      language: "fr",
+      languages: ["fr", "ar"],
+      questions: [q("size", "select", { options: ["Small", "Large"], option_labels: ["Petite", "Grande"] })],
+    };
+    const out = html(fr, { onLanguage: () => undefined });
+    expect(out).toContain("Original language");
+    expect(out).toContain("Petite");
+    expect(out).toContain("Grande");
+    expect(out).not.toContain(">Large<");
+    expect(html(fr)).not.toContain("Original language");
+  });
+
+  it("gives the link that changes a response", () => {
+    const out = renderToStaticMarkup(
+      <Thanks form={form} editLink="/forms/f/acme/all/edit/tok" receipt={{ status: "received", message: "Thanks", redirect_url: null, replayed: false, edit_token: "tok" }} />,
+    );
+    expect(out).toContain("Change your response");
+    expect(out).toContain('href="/forms/f/acme/all/edit/tok"');
+  });
 });

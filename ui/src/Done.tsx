@@ -60,7 +60,7 @@ export function QuizResultView({ result, types }: { result: QuizResult; types?: 
 }
 
 /** Thanks, the reference of the response, a quiz's result, and the redirect its owner asked for. */
-export function Thanks({ receipt, form, preview, resultLink, onAgain }: { receipt: Receipt; form: PForm; preview?: boolean; resultLink?: string; onAgain?: () => void }) {
+export function Thanks({ receipt, form, preview, resultLink, editLink, onAgain }: { receipt: Receipt; form: PForm; preview?: boolean; resultLink?: string; editLink?: string; onAgain?: () => void }) {
   const next = preview ? null : safeRedirect(receipt.redirect_url);
   const [leaving, setLeaving] = useState(false);
   useEffect(() => {
@@ -104,6 +104,12 @@ export function Thanks({ receipt, form, preview, resultLink, onAgain }: { receip
           <Copy size={16} aria-hidden="true" />
           {tr("Copy a link to this result")}
         </button>
+      )}
+      {editLink && !preview && (
+        <p className="muted fr-edit-link">
+          {tr("You can change your answers later.")}{isolate(" ")}
+          <a href={editLink}>{tr("Change your response")}</a>
+        </p>
       )}
       {preview && onAgain && (
         <button type="button" className="btn btn-default btn-md" onClick={onAgain}>

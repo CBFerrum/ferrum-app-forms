@@ -38,7 +38,7 @@ export interface Summary {
   form: { id: string; title: string; kind: string | null; status: string; slug: string };
   from: string | null;
   to: string | null;
-  responses: number;
+  responses: number | null;
   spam: number;
   views: number;
   completion_rate: string | null;
@@ -46,6 +46,13 @@ export interface Summary {
   quiz: null | { graded: number; average_score: string | null; average_percent: string | null; passed: number; failed: number; pass_rate: string | null };
   trend: { date: string; responses: number }[];
   questions: QSummary[];
+  /** Over the responses that meet the filter; an anonymous form's small groups are `suppressed` (nothing in them). */
+  filtered?: boolean;
+  suppressed?: boolean;
+  minimum_group?: number | null;
+  crosstab?: { rows: string[]; columns: string[]; cells: (number | null)[][] } | null;
+  /** The form's NPS, CSAT or CES over these responses. */
+  metric?: { kind: string; value: string | null; promoters?: number; passives?: number; detractors?: number; answered: number } | null;
 }
 
 export interface AnswersPage {

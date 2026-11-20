@@ -121,7 +121,7 @@ function Single({ q, id, value, error, onChange, onPick }: FieldProps) {
   return (
     <Wrap q={q} id={id} error={error} group>
       <div className={q.type === "likert" ? "fr-choices fr-likert" : "fr-choices"}>
-        {options.map((o) => (
+        {options.map((o, i) => (
           <Choice
             key={o}
             type="radio"
@@ -133,7 +133,7 @@ function Single({ q, id, value, error, onChange, onPick }: FieldProps) {
               onPick?.();
             }}
           >
-            {isolate(o)}
+            {isolate(q.option_labels?.[i] ?? o)}
           </Choice>
         ))}
         {q.allow_other && (
@@ -170,9 +170,9 @@ function Dropdown({ q, id, value, error, onChange, onPick }: FieldProps) {
         }}
       >
         <option value="">{tr("Choose…")}</option>
-        {options.map((o) => (
+        {options.map((o, i) => (
           <option key={o} value={o}>
-            {isolate(o)}
+            {isolate(q.option_labels?.[i] ?? o)}
           </option>
         ))}
         {q.allow_other && <option value="__other__">{tr("Other…")}</option>}
@@ -198,9 +198,9 @@ function Multi({ q, id, value, error, onChange }: FieldProps) {
     <Wrap q={q} id={id} error={error} group>
       <p className="fr-hint">{isolate(hint)}</p>
       <div className="fr-choices">
-        {options.map((o) => (
+        {options.map((o, i) => (
           <Choice key={o} type="checkbox" name={id} checked={picked.includes(o)} onChange={() => emit(picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o], other, otherText)}>
-            {isolate(o)}
+            {isolate(q.option_labels?.[i] ?? o)}
           </Choice>
         ))}
         {q.allow_other && (
@@ -326,12 +326,12 @@ function Grid({ q, id, value, error, onChange }: FieldProps) {
       <div className="fr-grid">
         {(q.rows ?? []).map((row, r) => (
           <fieldset key={row} className="fr-row">
-            <legend>{isolate(row)}</legend>
+            <legend>{isolate(q.row_labels?.[r] ?? row)}</legend>
             <div className="fr-cols">
-              {(q.columns ?? []).map((col) => (
+              {(q.columns ?? []).map((col, c) => (
                 <label key={col} className="fr-col">
                   <input type="radio" name={`${id}-${r}`} checked={answers[row] === col} onChange={() => onChange({ ...answers, [row]: col })} />
-                  <span>{isolate(col)}</span>
+                  <span>{isolate(q.column_labels?.[c] ?? col)}</span>
                 </label>
               ))}
             </div>
@@ -360,7 +360,7 @@ function Ranking({ q, id, value, error, onChange }: FieldProps) {
             <span className="fr-rank-n" aria-hidden="true">
               {i + 1}
             </span>
-            <span className="fr-rank-label">{isolate(o)}</span>
+            <span className="fr-rank-label">{isolate(q.option_labels?.[options.indexOf(o)] ?? o)}</span>
             <button type="button" className="icon-btn" aria-label={tr("Move {o} up", { o })} disabled={i === 0} onClick={() => move(i, -1)}>
               <ArrowUp size={16} aria-hidden="true" />
             </button>

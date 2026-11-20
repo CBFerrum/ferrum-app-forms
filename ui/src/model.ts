@@ -128,6 +128,10 @@ export interface PQuestion {
   jump_rules?: { if: string; to: string }[];
   /** ending: where respondents go after it. */
   redirect_url?: string;
+  /** The form's language, as labels to show: what is sent stays in `options`, `columns` and `rows`. */
+  option_labels?: string[];
+  column_labels?: string[];
+  row_labels?: string[];
 }
 
 export type Layout = "pages" | "single";
@@ -143,6 +147,11 @@ export interface PForm {
   theme: { accent_color?: string | null; logo?: string | null };
   /** One page at a time (page breaks end a page), or one question at a time. */
   layout?: Layout;
+  /** Respondents may keep unfinished answers on the server and come back (not on an anonymous form). */
+  allow_save?: boolean;
+  /** The language shown (none: the form's own) and the others it offers. */
+  language?: string | null;
+  languages?: string[];
   questions: PQuestion[];
 }
 
@@ -158,6 +167,16 @@ export interface Opened {
   proof_of_work?: { bits: number } | null;
   /** The brand the form names (its stylesheet, logo, footer); none: the one its address gives. */
   brand?: PublicBrand | null;
+  /** Answers kept for this respondent, opened by their link to finish (src/draft.rs). */
+  draft?: { token: string; answers: Record<string, unknown>; page?: string | null; revision: number } | null;
+  /** A survey invitation's link: whether it was answered already (an anonymous survey cannot tell). */
+  invitation?: { state: "open" | "answered" } | null;
+}
+
+/** A response a respondent may change (`GET /f/{slug}/edit/{token}`). */
+export interface Editable {
+  form: PForm;
+  response: { answers: Record<string, unknown>; revision: number; number?: string | null; edited_at?: string | null };
 }
 
 /** A quiz response's result (src/response.rs `result_view`). */
@@ -180,4 +199,6 @@ export interface Receipt {
   number?: string | null;
   result?: QuizResult;
   result_token?: string;
+  /** The link's token to change this response, when the form allows it. */
+  edit_token?: string;
 }
