@@ -55,6 +55,21 @@ describe("the builder", () => {
     expect(out).toContain("Add at least one option.");
   });
 
+  it("shows a calculation's formula with the server's error, and the answers it may read", () => {
+    const rows = [row("number", { key: "qty", label: "Quantity" }), row("calculated", { key: "total", label: "Total", formula: "[price] * 2" })];
+    const out = renderToStaticMarkup(wrap(<Questions rows={rows} onChange={() => {}} quiz={false} open={rows[1].uid} onOpen={() => {}} server={{ [rows[1].uid]: [{ field: "formula", message: "[price] is not an earlier question with a number, nor [score]" }] }} showProblems usedElsewhere={() => []} />));
+    expect(out).toContain("[price] is not an earlier question with a number");
+    expect(out).toContain("Quantity");
+    expect(out).toContain("Decimal places");
+  });
+
+  it("offers a jump rule only later pages and endings", () => {
+    const rows = [row("page_break", { key: "p1", label: "One" }), row("short_text", { key: "a", label: "A" }), row("page_break", { key: "p2", label: "Two", jump_rules: [{ if: "answers.a == 'x'", to: "end" }] }), row("short_text", { key: "b", label: "B" }), row("ending", { key: "end", label: "Bye" })];
+    const out = renderToStaticMarkup(wrap(<Questions rows={rows} onChange={() => {}} quiz={false} open={rows[2].uid} onOpen={() => {}} server={{}} showProblems usedElsewhere={() => []} />));
+    expect(out).toContain("Ending: Bye");
+    expect(out).not.toContain("Page: One");
+  });
+
   it("draws the rules of a condition, and the CEL of one rules cannot say", () => {
     const rows = [row("number", { key: "age", label: "Age" }), row("select", { key: "pick", label: "Pick", options: ["A", "B"] }), row("short_text", { key: "why", label: "Why", visible_if: "answers.age >= 18 && answers.pick == 'A'" })];
     const rules = renderToStaticMarkup(<Logic rows={rows} index={2} onChange={() => {}} />);

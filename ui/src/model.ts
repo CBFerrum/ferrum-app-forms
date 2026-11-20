@@ -23,7 +23,9 @@ export type Kind =
   | "ranking"
   | "file"
   | "page_break"
-  | "statement";
+  | "statement"
+  | "calculated"
+  | "ending";
 
 export interface KindInfo {
   kind: Kind;
@@ -34,7 +36,7 @@ export interface KindInfo {
   group: "Text" | "Choice" | "Scale" | "Date" | "More";
 }
 
-/** The 21 types, in the order the list of types shows them. */
+/** The types, in the order the list of types shows them. */
 export const KINDS: KindInfo[] = [
   { kind: "short_text", get label() { return t("Short answer"); }, get hint() { return t("A name, a title, a few words"); }, group: "Text" },
   { kind: "long_text", get label() { return t("Long answer"); }, get hint() { return t("A paragraph of their own words"); }, group: "Text" },
@@ -55,7 +57,9 @@ export const KINDS: KindInfo[] = [
   { kind: "time", get label() { return t("Time"); }, get hint() { return t("A time of day"); }, group: "Date" },
   { kind: "datetime", get label() { return t("Date and time"); }, get hint() { return t("A day and a time"); }, group: "Date" },
   { kind: "file", get label() { return t("File upload"); }, get hint() { return t("A document or a picture"); }, group: "More" },
+  { kind: "calculated", get label() { return t("Calculation"); }, get hint() { return t("A total worked out from earlier answers"); }, group: "More" },
   { kind: "statement", get label() { return t("Text block"); }, get hint() { return t("Words to read, no answer"); }, group: "More" },
+  { kind: "ending", get label() { return t("Ending"); }, get hint() { return t("Where the form ends, and what it says"); }, group: "More" },
   { kind: "page_break", get label() { return t("Page break"); }, get hint() { return t("Start a new page"); }, group: "More" },
 ];
 
@@ -66,7 +70,10 @@ const BY_KIND = new Map(KINDS.map((k) => [k.kind, k]));
 export const kindLabel = (k: string): string => BY_KIND.get(k as Kind)?.label ?? k;
 
 /** Respondents answer it (page breaks and text blocks only structure the form). */
-export const answerable = (k: Kind): boolean => k !== "page_break" && k !== "statement";
+export const answerable = (k: Kind): boolean => k !== "page_break" && k !== "statement" && k !== "ending";
+
+/** Whether the respondent answers it (a calculation is worked out, never typed). */
+export const sent = (k: Kind): boolean => answerable(k) && k !== "calculated";
 
 /** One choice among the options (src/model.rs `single_choice`). */
 export const singleChoice = (k: Kind): boolean => k === "select" || k === "dropdown" || k === "likert";
@@ -111,6 +118,16 @@ export interface PQuestion {
   default?: unknown;
   visible_if?: string;
   allow_prefill?: boolean;
+  /** calculated: its formula, places kept, and whether it is shown as people answer. */
+  formula?: string;
+  decimals?: number;
+  show_to_respondent?: boolean;
+  /** Choices: a number per option, read by formulas. */
+  option_values?: string[];
+  /** page_break: where to go on, read in order as the page before it is left. */
+  jump_rules?: { if: string; to: string }[];
+  /** ending: where respondents go after it. */
+  redirect_url?: string;
 }
 
 export type Layout = "pages" | "single";
@@ -157,6 +174,8 @@ export interface Receipt {
   status: "received";
   message: string;
   redirect_url: string | null;
+  /** The ending reached, as the server chose it (src/response.rs `receipt`). */
+  ending?: { key: string; title: string; message: string | null; redirect_url: string | null };
   replayed: boolean;
   number?: string | null;
   result?: QuizResult;

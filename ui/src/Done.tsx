@@ -79,7 +79,7 @@ export function Thanks({ receipt, form, preview, resultLink, onAgain }: { receip
         <Check size={30} />
       </span>
       <h2 ref={title} tabIndex={-1} className="fr-thanks-title">
-        {tr("Thank you")}
+        {receipt.ending ? isolate(receipt.ending.title) : tr("Thank you")}
       </h2>
       <p className="fr-thanks-message">{isolate(message)}</p>
       {receipt.number && <p className="faint fr-ref">{tr("Reference {number}", { number: receipt.number })}</p>}

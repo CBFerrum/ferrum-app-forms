@@ -602,6 +602,13 @@ legend.fr-label + *,
 
 /* ── words to read ── */
 
+/* A calculation's running total, read only. */
+.fr-total {
+  display: block;
+  font-size: var(--text-xl);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
 .fr-statement h3 {
   font-size: var(--text-xl);
   font-weight: 650;

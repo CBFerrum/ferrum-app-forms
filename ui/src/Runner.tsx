@@ -11,8 +11,10 @@ import { Spinner } from "@ferrum/kit";
 import { accentVars } from "./accent";
 import { Notice, Thanks } from "./Done";
 import { Field, useBase } from "./Fields";
-import { type Answers, check, clearDraft, initial, loadDraft, normalize, pagesOf, payload, type Raw, refusedAnswers, saveDraft, uploadBytes, UPLOAD_LIMIT, visibility, zonedNow } from "./flow";
-import { answerable, type PForm, type Receipt } from "./model";
+import { type Answers, check, clearDraft, initial, loadDraft, normalize, pagesOf, payload, type Raw, refusedAnswers, saveDraft, uploadBytes, UPLOAD_LIMIT, walk, zonedNow } from "./flow";
+import { answerable, type PForm, type PQuestion, type Receipt } from "./model";
+import { fill } from "./pipe";
+import { answerText } from "./stats";
 import { ALREADY, closedState, loginPath, Refreshed } from "./site";
 
 export interface RunnerProps {
@@ -50,7 +52,23 @@ export function Runner({ form, prefill, zone, workspace, send, keep, preview, re
   const [restored, setRestored] = useState(() => !!kept && Object.keys(kept.answers).length > 0);
   const section = useRef<HTMLElement>(null);
 
-  const shown = useMemo(() => visibility(form, answers, zonedNow(zone)), [form, answers, zone]);
+  const walked = useMemo(() => walk(form, answers, zonedNow(zone)), [form, answers, zone]);
+  const shown = walked.shown;
+  // Labels and help may show earlier answers ({{key}}): as text, never markup.
+  const pipedQuestion = useCallback(
+    (q: PQuestion): PQuestion => {
+      if (!q.label.includes("{{") && !q.help_text?.includes("{{")) return q;
+      const value = (name: string) => {
+        const p = form.questions.find((x) => x.key === name);
+        if (!p) return undefined;
+        if (p.type === "calculated") return walked.computed[name];
+        const n = normalize(p, answers[name]);
+        return n.kind === "ok" ? answerText(p.type, n.value, p.rows) : undefined;
+      };
+      return { ...q, label: fill(q.label, value), help_text: q.help_text ? fill(q.help_text, value) : q.help_text };
+    },
+    [form, answers, walked],
+  );
   const pages = useMemo(() => pagesOf(form, shown, layout), [form, shown, layout]);
   const index = Math.max(0, pages.findIndex((p) => p.id === pageId));
   const page = pages[index] ?? { id: "end", title: null, items: [] };
@@ -298,11 +316,12 @@ export function Runner({ form, prefill, zone, workspace, send, keep, preview, re
           {!page.items.length && <p className="muted">{tr("Nothing more to ask. Press Send to finish.")}</p>}
           <div className="fr-questions">
             {page.items.map((i) => {
-              const q = form.questions[i];
+              const q = pipedQuestion(form.questions[i]);
               return (
                 <Field
                   key={q.key}
                   q={q}
+                  computed={walked.computed[q.key]}
                   id={`${base}-${q.key}`}
                   zone={zone}
                   value={answers[q.key]}

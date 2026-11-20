@@ -218,6 +218,27 @@ fn settings_errors(v: &FormView) -> Vec<FieldError> {
             err("autoresponder_message", "is required for the autoresponse");
         }
     }
+    // Pipes read answers before the text (or any, for texts shown after sending) and the form's hidden fields.
+    let hidden = v.hidden_keys();
+    let all: Vec<&str> = v.def.answerable().map(|q| q.key.as_str()).collect();
+    let mut before: Vec<&str> = Vec::new();
+    for (i, q) in v.def.questions.iter().enumerate() {
+        for (field, text) in [("label", Some(q.label.as_str())), ("help_text", q.help_text.as_deref())] {
+            let readable: &[&str] = if q.kind == Kind::Ending { &all } else { &before };
+            if let Some(Err(m)) = text.map(|t| crate::pipe::check(t, readable, &hidden)) {
+                e.push(FieldError::new(field, m).in_row("questions", i));
+            }
+        }
+        if q.kind.answerable() {
+            before.push(&q.key);
+        }
+    }
+    for field in ["confirmation_message", "autoresponder_subject", "autoresponder_message"] {
+        if let Some(Err(m)) = v.text(field).map(|t| crate::pipe::check(t, &all, &hidden)) {
+            e.push(FieldError::new(field, m));
+        }
+    }
+    let mut err = |f: &str, m: &str| e.push(FieldError::new(f, m));
     if v.status == "Published" {
         if v.def.answerable().next().is_none() {
             err("questions", "add at least one question before publishing");

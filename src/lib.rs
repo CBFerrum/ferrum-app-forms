@@ -20,6 +20,7 @@ mod keys;
 mod logic;
 mod mapping;
 mod model;
+mod pipe;
 mod reports;
 mod response;
 mod site;

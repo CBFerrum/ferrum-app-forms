@@ -6,7 +6,7 @@
        description: "Identifier of the answer (a-z, 0-9 and _, starting with a letter); derived from the label when left empty. Conditions, mappings, prefill and exports use it"}
     - {name: label, type: data, max_length: 500, in_list: true}
     - {name: question_type, type: select, required: true, default: short_text, in_list: true,
-       options: [short_text, long_text, email, phone, number, decimal, date, time, datetime, select, multi_select, checkbox, dropdown, rating, nps, likert, matrix, ranking, file, page_break, statement]}
+       options: [short_text, long_text, email, phone, number, decimal, date, time, datetime, select, multi_select, checkbox, dropdown, rating, nps, likert, matrix, ranking, file, page_break, statement, calculated, ending]}
     - {name: required, type: check, in_list: true}
     - {name: help_text, type: text, max_length: 2000}
     - {name: options, type: json,
@@ -28,6 +28,15 @@
     - {name: accept, type: data, max_length: 300,
        description: "file: allowed extensions, e.g. pdf, png, jpg (default: pdf, images, txt, csv, Office and OpenDocument files)"}
     - {name: max_file_mb, type: int, min: 1, max: 20, description: "file: largest file in MB (default 10)"}
+    - {name: formula, type: data, max_length: 500,
+       description: "calculated: exact arithmetic over earlier answers and the quiz score, e.g. [price] * [quantity] + [delivery]: + - * / ( ), round(x, places), abs, min, max, coalesce. A choice reads its option's value; a multi_select the sum of its chosen options' values; [score] is the quiz's points so far"}
+    - {name: decimals, type: int, min: 0, max: 6, description: "calculated: places kept, rounded half away from zero (default 2)"}
+    - {name: show_to_respondent, type: check, default: true, description: "calculated: shown as respondents answer (a running total); off: kept with the response only"}
+    - {name: option_values, type: json,
+       description: "select, dropdown, multi_select, likert: a number per option, in the options' order (a price, a weight), read by formulas"}
+    - {name: jump_rules, type: json,
+       description: "page_break: a list of {\"if\": CEL condition, \"to\": key}, read in order as the page before it is left; the first that holds goes on at that later page_break or ending. None holds: the next page"}
+    - {name: redirect_url, type: url, max_length: 2000, description: "ending: where respondents go after it (http or https; no answers in it)"}
     - {name: points, type: decimal, min: "0", max: "1000", description: "Quiz: points for a correct answer (default 1 when a correct answer is set)"}
     - {name: correct_answer, type: json,
        description: "Quiz: the correct answer, written like a response (short_text: a text or a list of accepted texts, case-insensitive). Never sent to respondents before they submit"}
@@ -204,6 +213,7 @@
     - {name: completion_seconds, type: int, read_only: true, description: From opening the form to sending it}
     - {name: ip_hash, type: data, read_only: true, hidden: true, max_length: 64, description: "Keyed hash of the sender's IP address (never the address)"}
     - {name: spam_reason, type: data, read_only: true, max_length: 200}
+    - {name: ending, type: data, read_only: true, max_length: 40, description: "The key of the ending the respondent reached"}
     - {name: record_entity, type: data, read_only: true, max_length: 63, label: Created Record Type}
     - {name: record_id, type: data, read_only: true, max_length: 36, label: Created Record}
     - {name: record_error, type: text, read_only: true, description: Why the record could not be created}

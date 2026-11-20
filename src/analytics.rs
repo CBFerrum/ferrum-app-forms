@@ -113,7 +113,7 @@ impl Summary {
                     Kind::Checkbox => Acc::Check { yes: 0, no: 0 },
                     Kind::Rating => Acc::Scale { lo: 1, counts: vec![0; q.scale.max(1) as usize] },
                     Kind::Nps => Acc::Scale { lo: 0, counts: vec![0; 11] },
-                    Kind::Number | Kind::Decimal => Acc::Numbers { sum: Decimal::ZERO, min: None, max: None },
+                    Kind::Number | Kind::Decimal | Kind::Calculated => Acc::Numbers { sum: Decimal::ZERO, min: None, max: None },
                     Kind::Matrix => Acc::Matrix { counts: vec![vec![0; n]; q.rows.len()], answered: vec![0; q.rows.len()] },
                     Kind::Ranking => Acc::Ranking { sums: vec![0; n], firsts: vec![0; n] },
                     Kind::File => Acc::Files { files: 0 },

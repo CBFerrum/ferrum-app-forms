@@ -310,6 +310,7 @@ async fn scenario() {
     actions_through_the_gate(&t).await;
     embedding_and_brand(&t).await;
     templates_make_forms(&t).await;
+    calculated_answers_and_endings(&t).await;
     maintenance(&t).await;
     // Last: registering Forms again gives the process that kernel's handle.
     a_closed_vault(&t).await;
@@ -807,6 +808,44 @@ async fn templates_make_forms(t: &T) {
         .await
         .unwrap_err();
     assert!(fields(&e).contains(&"questions[0].options".to_string()), "{e:?}");
+}
+
+/// A form works out totals exactly from earlier answers and option values, jumps past what does not apply, ends where
+/// its rules say, and shows earlier answers in later text: the response keeps the total and the ending, the receipt
+/// says the ending's words with the answers in them, and a total sent by a client is refused.
+async fn calculated_answers_and_endings(t: &T) {
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Order", "min_fill_seconds": 0, "confirmation_message": "Thanks {{name}}, your total is {{total}}.",
+                   "questions": [
+                {"key": "name", "label": "Name", "question_type": "short_text", "required": true},
+                {"key": "size", "label": "Size", "question_type": "select", "options": ["S", "L"], "option_values": ["10", "12.50"], "required": true},
+                {"key": "qty", "label": "How many {{size}}?", "question_type": "number", "required": true},
+                {"key": "total", "label": "Total", "question_type": "calculated", "formula": "[size] * [qty] + 0.1 + 0.2", "decimals": 2},
+                {"key": "p2", "label": "Delivery", "question_type": "page_break", "jump_rules": [{"if": "answers.total > 100.0", "to": "big"}]},
+                {"key": "address", "label": "Address", "question_type": "long_text", "required": true},
+                {"key": "done", "label": "Thank you", "question_type": "ending", "help_text": "We will deliver {{qty}} to you."},
+                {"key": "big", "label": "A big order", "question_type": "ending", "help_text": "{{name}}, someone will call you about {{total}}.", "redirect_url": "https://example.com/big"}
+            ]}),
+        )
+        .await;
+    let big = t.respond(None, "order", json!({"name": "Asha", "size": "L", "qty": 9})).await;
+    assert_eq!(big["ending"]["key"], json!("big"), "{big}");
+    assert_eq!(big["message"], json!("Asha, someone will call you about 112.8."));
+    assert_eq!(big["redirect_url"], json!("https://example.com/big"));
+    let resp = t.response(&big).await;
+    assert_eq!((resp["answers"]["total"].clone(), resp["ending"].clone()), (json!("112.8"), json!("big")), "jumped past the required address");
+    let small = t.respond(None, "order", json!({"name": "Ravi", "size": "S", "qty": 2, "address": "1 Main St"})).await;
+    assert_eq!((small["ending"]["key"].clone(), small["message"].clone()), (json!("done"), json!("We will deliver 2 to you.")));
+    let (_, token) = t.open(None, "order").await;
+    let e = t.send(None, "order", &token, json!({"name": "Eve", "size": "S", "qty": 1, "total": "0.01", "address": "x"})).await.unwrap_err();
+    assert_eq!(fields(&e), ["total"], "a total is never taken from the client");
+    let (opened, _) = t.open(None, "order").await;
+    let q = &opened["form"]["questions"];
+    assert_eq!((q[3]["formula"].clone(), q[1]["option_values"].clone()), (json!("[size] * [qty] + 0.1 + 0.2"), json!(["10", "12.5"])), "the page can show the running total");
+    let e = t.k.update(&t.owner, "Form", uid(&form), obj(json!({"confirmation_message": "Hi {{nobody}}"})), None).await.unwrap_err();
+    assert!(fields(&e).contains(&"confirmation_message".to_string()), "a pipe to nothing is refused: {e:?}");
 }
 
 // ───────────────────────────── definitions ─────────────────────────────

@@ -1,0 +1,14 @@
+[
+  {"formula": "[a] + [b]", "row": {"a": "0.1", "b": "0.2"}, "decimals": 2, "value": "0.3"},
+  {"formula": "[price] * [qty] + [delivery]", "row": {"price": "12.50", "qty": 3, "delivery": "4.99"}, "decimals": 2, "value": "42.49"},
+  {"formula": "[a] / 3", "row": {"a": "1"}, "decimals": 4, "value": "0.3333"},
+  {"formula": "[a] / 3", "row": {"a": "2"}, "decimals": 2, "value": "0.67"},
+  {"formula": "0.125 * 1", "row": {}, "decimals": 2, "value": "0.13"},
+  {"formula": "-0.125 * 1", "row": {}, "decimals": 2, "value": "-0.13"},
+  {"formula": "round([a] * 1.5, 0)", "row": {"a": "3"}, "decimals": 2, "value": "5"},
+  {"formula": "min([a], [b], 2) + max(1, abs(-[b]))", "row": {"a": "5", "b": "3"}, "decimals": 2, "value": "5"},
+  {"formula": "coalesce([missing], 7)", "row": {}, "decimals": 0, "value": "7"},
+  {"formula": "[a] + [missing]", "row": {"a": "1"}, "decimals": 2, "value": null},
+  {"formula": "[a] / ([a] - [a])", "row": {"a": "1"}, "decimals": 2, "value": null},
+  {"formula": "(1 + 2) * -[a]", "row": {"a": "2"}, "decimals": 0, "value": "-6"}
+]

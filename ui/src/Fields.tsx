@@ -11,6 +11,8 @@ import { t as tr, isolate } from "@ferrum/client";
 
 export interface FieldProps {
   q: PQuestion;
+  /** calculated: its value as worked out so far (the server works it out again and keeps its own). */
+  computed?: string;
   /** The element id of the question (its wrapper): errors and help hang on it. */
   id: string;
   value: Raw;
@@ -503,12 +505,31 @@ function Statement({ q }: { q: PQuestion }) {
   );
 }
 
+/** A calculation's running total, read only: worked out from the answers before it. */
+function Calculated({ q, id, computed }: FieldProps) {
+  if (q.show_to_respondent === false) return null;
+  return (
+    <div className="fr-q fr-calculated" id={id}>
+      <p className="fr-label" id={`${id}-label`}>
+        {isolate(q.label)}
+      </p>
+      {q.help_text && <p className="fr-help">{isolate(q.help_text)}</p>}
+      <output className="fr-total" aria-labelledby={`${id}-label`} aria-live="polite">
+        {computed ? isolate(computed) : "–"}
+      </output>
+    </div>
+  );
+}
+
 export function Field(props: FieldProps) {
   switch (props.q.type) {
     case "statement":
       return <Statement q={props.q} />;
     case "page_break":
+    case "ending":
       return null;
+    case "calculated":
+      return <Calculated {...props} />;
     case "select":
     case "likert":
       return <Single {...props} />;

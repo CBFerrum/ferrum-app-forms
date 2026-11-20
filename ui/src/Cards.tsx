@@ -7,7 +7,7 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from "@dnd-kit/utilities";
 import { ArrowDown, ArrowUp, ChevronDown, Copy, Ellipsis, GitBranch, GripVertical, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { confirmDialog } from "@ferrum/kit";
+import { Button, confirmDialog } from "@ferrum/kit";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger } from "@ferrum/kit/primitives";
 import { blankRow, changeKind, copyRow, FILE_TYPES, lines, move, nameFromLabel, type Problem, problems, type QRow, readers } from "./rows";
 import { KindIcon } from "./kinds";
@@ -155,10 +155,108 @@ function Correct({ row, update }: { row: QRow; update: (p: Partial<QRow>) => voi
 
 // ───────────────────────────── what each type asks ─────────────────────────────
 
-function Specifics({ row, update, list }: { row: QRow; update: (p: Partial<QRow>) => void; list: (f: string) => Problem[] }) {
+/** The values of a choice's options, one per option, read by calculations. */
+function OptionValues({ id, row, update, list }: { id: string; row: QRow; update: (p: Partial<QRow>) => void; list: (f: string) => Problem[] }) {
+  const options = row.question_type === "likert" && !row.options.length ? LIKERT_DEFAULT : row.options;
+  if (!options.length) return null;
+  const values = options.map((_, i) => row.option_values[i] ?? "");
+  const set = (i: number, v: string) => update({ option_values: values.map((x, j) => (j === i ? v : x)) });
+  return (
+    <details className="fm-more" open={row.option_values.some((v) => v.trim()) || undefined}>
+      <summary>{tr("Numbers for calculations")}</summary>
+      <p className="field-hint">{tr("A number for each option (a price, a weight), which a calculation reads when it is chosen. Leave all empty for none.")}</p>
+      <div className="fm-grid">
+        {options.map((o, i) => (
+          <Text key={`${o}-${i}`} id={`${id}-ov-${i}`} label={o} value={values[i]} onChange={(v) => set(i, v)} placeholder="0" />
+        ))}
+      </div>
+      <Err list={list("option_values")} />
+    </details>
+  );
+}
+
+/** A calculation's formula, with the earlier answers it may read a press away. */
+function Formula({ id, row, update, list, earlier }: { id: string; row: QRow; update: (p: Partial<QRow>) => void; list: (f: string) => Problem[]; earlier: QRow[] }) {
+  const readable = earlier.filter((r) => ["number", "decimal", "rating", "nps", "calculated", "select", "dropdown", "likert", "multi_select"].includes(r.question_type));
+  return (
+    <>
+      <Text id={`${id}-formula`} label={tr("Formula")} value={row.formula} onChange={(v) => update({ formula: v })} placeholder="[price] * [quantity]" hint={tr("Earlier answers in brackets, + - * / and brackets, round(x, places), min, max, abs, coalesce. [score] is a quiz's points so far.")} />
+      <Err list={list("formula")} />
+      {readable.length > 0 && (
+        <div className="chips" role="group" aria-label={tr("Insert an answer")}>
+          {readable.map((r) => (
+            <button key={r.uid} type="button" className="fm-pill" onClick={() => update({ formula: `${row.formula}${row.formula && !row.formula.endsWith(" ") ? " " : ""}[${r.key}]` })}>
+              {isolate(r.label.trim() || r.key)}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="fm-grid">
+        <Num id={`${id}-dec`} label={tr("Decimal places")} value={row.decimals} onChange={(v) => update({ decimals: v })} min={0} max={6} hint={tr("Blank: 2.")} />
+      </div>
+      <Err list={list("decimals")} />
+      <label className="check-field">
+        <input type="checkbox" checked={row.show_to_respondent} onChange={(e) => update({ show_to_respondent: e.target.checked })} />
+        <span>{tr("Show it as people answer (a running total)")}</span>
+      </label>
+    </>
+  );
+}
+
+/** Where the form goes on after the page a page break ends: rules read in order, to later pages and endings only. */
+function Jumps({ id, row, update, list, later }: { id: string; row: QRow; update: (p: Partial<QRow>) => void; list: (f: string) => Problem[]; later: QRow[] }) {
+  const set = (i: number, p: Partial<{ if: string; to: string }>) => update({ jump_rules: row.jump_rules.map((r, j) => (j === i ? { ...r, ...p } : r)) });
+  return (
+    <fieldset className="field">
+      <legend className="field-label">{tr("Go on elsewhere")}</legend>
+      <p className="field-hint">{tr("When the page before this break is left, the first rule that holds goes on at a later page or ending. None holds: the next page.")}</p>
+      {row.jump_rules.map((r, i) => (
+        <div key={i} className="fm-grid">
+          <Text id={`${id}-jif-${i}`} label={tr("If")} value={r.if} onChange={(v) => set(i, { if: v })} placeholder="answers.age < 18" />
+          <div className="field">
+            <label className="field-label" htmlFor={`${id}-jto-${i}`}>
+              {tr("Go to")}
+            </label>
+            <select id={`${id}-jto-${i}`} className="select" value={r.to} onChange={(e) => set(i, { to: e.target.value })}>
+              <option value="">{tr("Choose…")}</option>
+              {later.map((t) => (
+                <option key={t.uid} value={t.key}>
+                  {t.question_type === "ending" ? tr("Ending: {value}", { value: t.label.trim() || t.key }) : tr("Page: {value}", { value: t.label.trim() || t.key })}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Button size="sm" onClick={() => update({ jump_rules: row.jump_rules.filter((_, j) => j !== i) })}>
+            {tr("Remove")}
+          </Button>
+        </div>
+      ))}
+      <Err list={list("jump_rules")} />
+      <div>
+        <Button size="sm" disabled={!later.length || row.jump_rules.length >= 20} onClick={() => update({ jump_rules: [...row.jump_rules, { if: "", to: later[0]?.key ?? "" }] })}>
+          {tr("Add a rule")}
+        </Button>
+      </div>
+      {!later.length && <p className="field-hint">{tr("Add a later page break or an ending to go on to.")}</p>}
+    </fieldset>
+  );
+}
+
+function Specifics({ row, update, list, earlier, later }: { row: QRow; update: (p: Partial<QRow>) => void; list: (f: string) => Problem[]; earlier: QRow[]; later: QRow[] }) {
   const id = useId();
   const kind = row.question_type;
   switch (kind) {
+    case "calculated":
+      return <Formula id={id} row={row} update={update} list={list} earlier={earlier} />;
+    case "page_break":
+      return <Jumps id={id} row={row} update={update} list={list} later={later} />;
+    case "ending":
+      return (
+        <>
+          <Text id={`${id}-redirect`} label={tr("Then go to")} type="url" value={row.redirect_url} onChange={(v) => update({ redirect_url: v })} placeholder="https://example.com/thanks" hint={tr("An http or https address. Blank: stay on the message.")} />
+          <Err list={list("redirect_url")} />
+        </>
+      );
     case "short_text":
     case "long_text":
       return (
@@ -203,6 +301,7 @@ function Specifics({ row, update, list }: { row: QRow; update: (p: Partial<QRow>
             <input type="checkbox" checked={row.allow_other} onChange={(e) => update({ allow_other: e.target.checked })} />
             <span>{tr("Let people write their own answer (“Other”)")}</span>
           </label>
+          <OptionValues id={id} row={row} update={update} list={list} />
           {kind === "multi_select" && (
             <div className="fm-grid">
               <Text id={`${id}-min`} label={tr("Fewest to choose")} type="number" value={row.min_value} onChange={(v) => update({ min_value: v })} />
@@ -224,6 +323,7 @@ function Specifics({ row, update, list }: { row: QRow; update: (p: Partial<QRow>
         <>
           <Lines id={`${id}-options`} label={tr("Scale")} rows={5} value={row.options} onChange={(v) => update({ options: v })} placeholder={LIKERT_DEFAULT.join("\n")} hint={tr("Leave empty for Strongly disagree to Strongly agree.")} />
           <Err list={list("options")} />
+          <OptionValues id={id} row={row} update={update} list={list} />
         </>
       );
     case "matrix":
@@ -519,6 +619,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
               </div>
               <Logic key={row.uid} rows={rows} index={index} onChange={(cel) => update({ visible_if: cel })} />
               <Err list={list("visible_if")} />
+              <Specifics key={`${row.uid}-jumps`} row={row} update={update} list={list} earlier={[]} later={rows.slice(index + 1).filter((r) => r.question_type === "page_break" || r.question_type === "ending")} />
             </>
           ) : (
             <>
@@ -544,7 +645,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
                 </label>
                 <textarea id={`${body}-help`} className="textarea" rows={2} maxLength={2000} value={row.help_text} placeholder={kind === "statement" ? tr("The words to read") : tr("Optional: say how to answer")} onChange={(e) => update({ help_text: e.target.value })} />
               </div>
-              <Specifics key={`${row.uid}-${kind}`} row={row} update={update} list={list} />
+              <Specifics key={`${row.uid}-${kind}`} row={row} update={update} list={list} earlier={rows.slice(0, index).filter((r) => answerable(r.question_type))} later={rows.slice(index + 1).filter((r) => r.question_type === "page_break" || r.question_type === "ending")} />
               {answerable(kind) && (
                 <div className="fm-switches">
                   <label className="check-field">

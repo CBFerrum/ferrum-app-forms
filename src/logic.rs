@@ -1,6 +1,6 @@
-//! Conditional logic. `visible_if` is CEL, the language of every Ferrum rule, over `answers`
-//! (question key → normalized answer, `null` when unanswered or hidden), `today` and `now` (the
-//! workspace's local date and time). A condition may only read questions that come before it, so
+//! Conditional logic. `visible_if` and a page's jump rules are CEL, the language of every Ferrum rule, over `answers`
+//! (question key → normalized answer, `null` when unanswered or hidden), `score` (a quiz's points so far), `today` and
+//! `now` (the workspace's local date and time). A condition may only read questions that come before it, so
 //! evaluating in question order is deterministic and no cycle can exist.
 
 use cel::common::ast::{EntryExpr, Expr, IdedExpr, LiteralValue};
@@ -28,6 +28,8 @@ impl std::fmt::Debug for Condition {
 /// The values a condition sees.
 pub struct Vars<'a> {
     pub answers: &'a Value,
+    /// A quiz's points so far (0 elsewhere): CEL only compares it, the exact sum is kept apart.
+    pub score: f64,
     pub today: &'a str,
     pub now: &'a str,
 }
@@ -95,6 +97,7 @@ impl Condition {
         let Ok(answers) = cel::to_value(vars.answers) else { return false };
         let mut ctx = Context::default();
         ctx.add_variable_from_value("answers", answers);
+        ctx.add_variable_from_value("score", vars.score);
         ctx.add_variable_from_value("today", vars.today.to_string());
         ctx.add_variable_from_value("now", vars.now.to_string());
         matches!(self.program.execute(&ctx), Ok(cel::Value::Bool(true)))
@@ -106,7 +109,7 @@ fn walk(e: &IdedExpr, bound: &mut Vec<String>, refs: &mut Refs) {
     let is_answers = |x: &IdedExpr| matches!(&x.expr, Expr::Ident(n) if n == "answers");
     match &e.expr {
         Expr::Ident(name) => {
-            if !matches!(name.as_str(), "answers" | "today" | "now") && !bound.contains(name) {
+            if !matches!(name.as_str(), "answers" | "score" | "today" | "now") && !bound.contains(name) {
                 refs.unknown.push(name.clone());
             }
         }
@@ -178,7 +181,7 @@ mod tests {
 
     fn holds(src: &str, earlier: &[&str], answers: Value) -> bool {
         let c = Condition::compile(src, earlier, earlier).unwrap_or_else(|e| panic!("{src}: {e}"));
-        c.holds(&Vars { answers: &answers, today: "2026-10-29", now: "2026-10-29T10:00:00Z" })
+        c.holds(&Vars { answers: &answers, score: 0.0, today: "2026-10-29", now: "2026-10-29T10:00:00Z" })
     }
 
     #[test]
@@ -214,5 +217,13 @@ mod tests {
         assert!(Condition::compile("answers.b.exists(x, x == answers.a)", &["a", "b"], &all).is_ok());
         assert!(err("answers.b.exists(x, answers.b.exists(y, x == y))", &["a", "b"]).contains("cannot contain another loop"));
         assert!(err("answers.b.exists(x, x == 1) && answers.b.all(x, x > 0) && answers.b.exists(x, x == 2)", &["a", "b"]).contains("at most 2 loops"));
+    }
+
+    #[test]
+    fn conditions_read_the_score() {
+        let c = Condition::compile("score >= 5.0 && answers.a == 'x'", &["a"], &["a"]).unwrap();
+        let answers = json!({"a": "x"});
+        let at = |score: f64| c.holds(&Vars { answers: &answers, score, today: "2026-10-29", now: "2026-10-29T10:00:00Z" });
+        assert!(at(5.0) && !at(4.5));
     }
 }

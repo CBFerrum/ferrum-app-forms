@@ -115,6 +115,7 @@ fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<U
     };
     let keep = !form.anonymous;
     let g = form.quiz.then(|| grade(&form.def, &sub, form.passing_score));
+    let ending = sub.ending.clone();
     let mut doc = json!({
         "form": form.id.to_string(),
         "form_title": form.title,
@@ -132,6 +133,7 @@ fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<U
         "completion_seconds": inc.session.filter(|_| keep).map(|sess| (now.timestamp() - sess.issued).max(0)),
         "ip_hash": inc.client_ip.filter(|_| keep).zip(inc.hashes).map(|(ip, key)| token::ip_hash(key, ip)),
         "spam_reason": spam_reason,
+        "ending": ending,
         "session": inc.session.filter(|_| keep).map(|sess| sess.id()),
     });
     if let Some(g) = g {
@@ -447,14 +449,34 @@ pub fn result_view(form: &FormView, resp: &Doc) -> Value {
     })
 }
 
+/// A form's text with a response's answers piped in (`pipe::fill`): plain text, to escape where it goes into HTML.
+fn piped_text(form: &FormView, resp: &Doc, text: &str) -> String {
+    let answers = resp.get("answers").and_then(Value::as_object).cloned().unwrap_or_default();
+    let hidden = resp.get("hidden").and_then(Value::as_object).cloned().unwrap_or_default();
+    let score = s(resp, "score").and_then(|v| v.parse::<Decimal>().ok());
+    crate::pipe::fill(text, &form.def, &answers, &hidden, score)
+}
+
 /// What a respondent gets after sending: the same for kept spam, so bots learn nothing.
 pub fn receipt(form: &FormView, resp: Option<&Doc>, replayed: bool, results: Option<&Derived>) -> Value {
+    let piped = |text: &str| match resp {
+        Some(r) => piped_text(form, r, text),
+        None => crate::pipe::fill(text, &form.def, &Map::new(), &Map::new(), None),
+    };
     let mut out = json!({
         "status": "received",
-        "message": form.text("confirmation_message").unwrap_or("Thank you! Your response was recorded."),
+        "message": piped(form.text("confirmation_message").unwrap_or("Thank you! Your response was recorded.")),
         "redirect_url": form.text("redirect_url"),
         "replayed": replayed,
     });
+    // The ending reached says what is shown and where respondents go (kept spam reaches one too: bots learn nothing).
+    if let Some(e) = resp.and_then(|r| s(r, "ending")).and_then(|k| form.def.questions.iter().find(|q| q.key == k)) {
+        out["ending"] = json!({"key": e.key, "title": piped(&e.label), "message": e.help_text.as_deref().map(piped), "redirect_url": e.redirect_url});
+        if let Some(m) = e.help_text.as_deref() {
+            out["message"] = json!(piped(m));
+        }
+        out["redirect_url"] = json!(e.redirect_url);
+    }
     if let Some(r) = resp {
         out["number"] = r.get("number").cloned().unwrap_or(Value::Null);
         if form.quiz
@@ -751,8 +773,8 @@ async fn autorespond(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, resp: 
     .execute(&mut **tx)
     .await?
     .rows_affected();
-    let message = form.text("autoresponder_message").unwrap_or_default().to_string();
-    let subject = form.text("autoresponder_subject").unwrap_or("Thank you for your response").to_string();
+    let message = piped_text(form, resp, form.text("autoresponder_message").unwrap_or_default());
+    let subject = piped_text(form, resp, form.text("autoresponder_subject").unwrap_or("Thank you for your response"));
     let html = format!("<p>{}</p>", esc(&message).replace("\n\n", "</p><p>").replace('\n', "<br>"));
     let queued = fresh > 0 && queue_mail(k, sys, tx, &address, &subject, html, message, rid).await?;
     let end = if queued || fresh == 0 { "release savepoint forms_autoresponse" } else { "rollback to savepoint forms_autoresponse" };

@@ -6,6 +6,8 @@ import {
   Calendar,
   CalendarClock,
   CircleDot,
+  Equal,
+  Flag,
   ChevronsUpDown,
   Clock,
   Gauge,
@@ -48,6 +50,8 @@ const ICONS: Record<Kind, LucideIcon> = {
   file: Paperclip,
   page_break: SeparatorHorizontal,
   statement: TextQuote,
+  calculated: Equal,
+  ending: Flag,
 };
 
 export function KindIcon({ kind, size = 16 }: { kind: Kind; size?: number }) {

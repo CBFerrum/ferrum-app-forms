@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { check, initial, normalize, pagesOf, payload, refusedAnswers, sentence, visibility, zonedNow, type Env } from "./flow";
+import { check, initial, normalize, pagesOf, payload, refusedAnswers, sentence, visibility, walk, zonedNow, type Env } from "./flow";
 import type { PForm, PQuestion } from "./model";
 
 const env: Env = { today: "2026-10-29", now: "2026-10-29T10:00:00+05:30" };
@@ -214,5 +214,39 @@ describe("what the server refused", () => {
     expect(r.pageId).toBe("p");
     expect(r.rest).toEqual(["Reload the form."]);
     expect(refusedAnswers(f, [{ field: "answers", message: "too many answers" }], pages)).toMatchObject({ first: null, pageId: null, rest: ["Too many answers."] });
+  });
+});
+
+describe("calculations, jumps and endings, as the server walks them", () => {
+  it("keeps a running total in exact decimals", () => {
+    const f = form([
+      q("size", "select", { options: ["S", "L"], option_values: ["10", "12.50"] }),
+      q("qty", "number"),
+      q("extras", "multi_select", { options: ["x", "y"], option_values: ["0.1", "0.2"] }),
+      q("total", "calculated", { formula: "[size] * [qty] + [extras]", decimals: 2 }),
+    ]);
+    expect(walk(f, { size: "L", qty: "3", extras: ["x", "y"] }, env).computed).toEqual({ total: "37.8" });
+    expect(walk(f, { size: "L" }, env).computed, "a missing input leaves it empty").toEqual({});
+  });
+  it("jumps to an ending, hiding what it passes", () => {
+    const f = form([
+      q("age", "number"),
+      q("p2", "page_break", { jump_rules: [{ if: "answers.age < 18", to: "minors" }] }),
+      q("job", "short_text", { required: true }),
+      q("thanks", "ending"),
+      q("minors", "ending"),
+    ]);
+    const young = walk(f, { age: "12" }, env);
+    expect(young.shown).toEqual([true, false, false, false, false]);
+    expect(young.ending).toBe("minors");
+    const adult = walk(f, { age: "30" }, env);
+    expect(adult.shown).toEqual([true, true, true, false, false]);
+    expect(adult.ending).toBe("thanks");
+  });
+  it("leaves to the server what reads the quiz score", () => {
+    const f = form([q("a", "number"), q("p2", "page_break", { jump_rules: [{ if: "score < 3.0", to: "low" }] }), q("b", "number"), q("low", "ending", { visible_if: "score < 3.0" })]);
+    const w = walk(f, {}, env);
+    expect(w.shown).toEqual([true, true, true, false]);
+    expect(w.ending).toBeNull();
   });
 });
