@@ -571,12 +571,8 @@ fn piped_text(form: &FormView, resp: &Doc, text: &str) -> String {
     crate::pipe::fill(text, &form.def, &answers, &hidden, score)
 }
 
-/// What a respondent gets after sending: the same for kept spam, so bots learn nothing.
-pub fn receipt(form: &FormView, resp: Option<&Doc>, replayed: bool, results: Option<&Derived>) -> Value {
-    receipt_in(form, resp, replayed, results, None)
-}
-
-/// [`receipt`] in `lang` (one of the form's languages): its texts, and the ending's, as the form's owner translated them.
+/// What a respondent gets after sending, in `lang` (one of the form's languages: its texts, and the ending's, as the owner
+/// translated them; none: the form's own). The same for kept spam, so bots learn nothing.
 pub fn receipt_in(form: &FormView, resp: Option<&Doc>, replayed: bool, results: Option<&Derived>, lang: Option<&str>) -> Value {
     let piped = |text: &str| match resp {
         Some(r) => piped_text(form, r, text),

@@ -450,16 +450,15 @@ impl DocHook for FormHook {
                 errors.push(FieldError::new("group_fields", format!("'{k}' is a question's or a hidden field's key already")));
             }
         }
-        match (view.text("survey_metric"), view.text("metric_question")) {
-            (Some(metric @ ("NPS" | "CSAT" | "CES")), key) => match key.and_then(|k| view.def.question(k)) {
+        if let (Some(metric @ ("NPS" | "CSAT" | "CES")), key) = (view.text("survey_metric"), view.text("metric_question")) {
+            match key.and_then(|k| view.def.question(k)) {
                 None => errors.push(FieldError::new("metric_question", format!("choose the question the {metric} is read from"))),
                 Some(q) if metric == "NPS" && q.kind != Kind::Nps => errors.push(FieldError::new("metric_question", "the NPS is read from an NPS question")),
                 Some(q) if metric != "NPS" && q.kind != Kind::Rating => {
                     errors.push(FieldError::new("metric_question", "CSAT and CES are read from a rating question"))
                 }
                 _ => {}
-            },
-            _ => {}
+            }
         }
         if let Some(check) = s(doc, "extra_check")
             && crate::guard::find(check).is_none()
