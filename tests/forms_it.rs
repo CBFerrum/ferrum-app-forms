@@ -312,6 +312,7 @@ async fn scenario() {
     templates_make_forms(&t).await;
     calculated_answers_and_endings(&t).await;
     drafts_and_edits(&t).await;
+    a_portal_person_saves_and_changes_as_the_public(&t).await;
     a_form_answers_in_the_respondents_language(&t).await;
     filters_and_cross_tabs(&t).await;
     anonymous_results_refuse_small_groups(&t).await;
@@ -978,6 +979,39 @@ async fn drafts_and_edits(t: &T) {
     assert!(after["revisions"].as_array().is_none_or(|r| r.iter().all(|x| x["answers"].is_null())), "{}", after["revisions"]);
     let anonymous = t.k.insert(&t.owner, "Form", obj(json!({"title": "Anon save", "anonymous": true, "allow_save": true}))).await;
     assert!(anonymous.is_err(), "an anonymous form keeps no drafts: {anonymous:?}");
+}
+
+/// A signed-in customer (a portal account) is served on a form's page exactly as anyone is: what the link's token
+/// allows, nothing from the session: a draft they save and a response they change carry no user.
+async fn a_portal_person_saves_and_changes_as_the_public(t: &T) {
+    let mut portal = t.staff.clone();
+    portal.outside = true;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Customer note", "min_fill_seconds": 0, "allow_save": true, "allow_edit": "Until Closed",
+                   "questions": [{"key": "note", "label": "Note", "question_type": "short_text", "required": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    let (_, token) = t.open(Some(&portal), "customer-note").await;
+    let (_, saved) = t.call(Some(&portal), "PUT", "/f/customer-note/draft", Some(json!({"token": token, "answers": {"note": "half"}}))).await.unwrap();
+    let resume = saved["draft"].as_str().unwrap().to_string();
+    assert_eq!(t.text("select coalesce(respondent_user, '') from e_form_draft where tenant_id = $1 and form = $2", fid).await, "", "the session names no one");
+    // The link is the right: the same person, or anyone holding it, finishes it.
+    let (_, opened) = t.call(None, "GET", &format!("/f/customer-note?resume={resume}"), None).await.unwrap();
+    assert_eq!(opened["draft"]["answers"], json!({"note": "half"}));
+    let (_, sent) = t
+        .call(Some(&portal), "POST", "/f/customer-note/responses", Some(json!({"token": token, "draft": resume, "answers": {"note": "whole"}})))
+        .await
+        .unwrap();
+    let resp = t.response(&sent).await;
+    assert!(resp["respondent_user"].is_null() && resp["respondent_email"].is_null(), "{resp:?}");
+    let edit = sent["edit_token"].as_str().unwrap();
+    let (status, _) =
+        t.call(None, "PUT", &format!("/f/customer-note/edit/{edit}"), Some(json!({"revision": 0, "answers": {"note": "changed"}}))).await.unwrap();
+    assert_eq!(status, 200, "a person who holds the link, signed in or not");
+    assert!(t.call(Some(&portal), "GET", "/f/customer-note/edit/not-a-token", None).await.is_err(), "no token, no right");
 }
 
 /// A form in two languages: the page asks for one the form offers, labels and option labels come in it, what is sent and
