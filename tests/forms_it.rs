@@ -1455,7 +1455,7 @@ async fn anonymous_groups_never_show_for_a_group_of_one(t: &T) {
                         json!({"id": fid.to_string(), "params": {"event_key": "pulse", "recipient_email": format!("p{n}@example.test"),
                     "delivery": "Link", "attributes": {"department": department}}}),
                     )
-                    .key(&format!("g-{n}")),
+                    .key(format!("g-{n}")),
                 )
                 .await
                 .expect("sent")
