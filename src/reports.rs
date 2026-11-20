@@ -106,7 +106,7 @@ fn row(question: &str, kind: &str, answer: &str, count: Value, percent: Value, v
 
 /// The analytics of one form as rows: each question, then its options, values or statistics.
 async fn questions(k: &Kernel, ctx: &Ctx, p: &Params<'_>, tx: &mut Tx) -> Result<Value> {
-    let summary = analytics::summary(k, ctx, tx, form_of(p)?, span(p)?).await?;
+    let summary = analytics::summary(k, ctx, tx, form_of(p)?, span(p)?, None, None).await?;
     let responses = summary["responses"].as_i64().unwrap_or(0);
     let mut rows = Vec::new();
     for q in summary["questions"].as_array().cloned().unwrap_or_default() {
