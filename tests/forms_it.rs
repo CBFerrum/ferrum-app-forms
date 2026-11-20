@@ -313,6 +313,8 @@ async fn scenario() {
     calculated_answers_and_endings(&t).await;
     drafts_and_edits(&t).await;
     a_form_answers_in_the_respondents_language(&t).await;
+    filters_and_cross_tabs(&t).await;
+    anonymous_results_refuse_small_groups(&t).await;
     maintenance(&t).await;
     // Last: registering Forms again gives the process that kernel's handle.
     a_closed_vault(&t).await;
@@ -845,7 +847,11 @@ async fn calculated_answers_and_endings(t: &T) {
     assert_eq!(fields(&e), ["total"], "a total is never taken from the client");
     let (opened, _) = t.open(None, "order").await;
     let q = &opened["form"]["questions"];
-    assert_eq!((q[3]["formula"].clone(), q[1]["option_values"].clone()), (json!("[size] * [qty] + 0.1 + 0.2"), json!(["10", "12.5"])), "the page can show the running total");
+    assert_eq!(
+        (q[3]["formula"].clone(), q[1]["option_values"].clone()),
+        (json!("[size] * [qty] + 0.1 + 0.2"), json!(["10", "12.5"])),
+        "the page can show the running total"
+    );
     let e = t.k.update(&t.owner, "Form", uid(&form), obj(json!({"confirmation_message": "Hi {{nobody}}"})), None).await.unwrap_err();
     assert!(fields(&e).contains(&"confirmation_message".to_string()), "a pipe to nothing is refused: {e:?}");
 }
@@ -868,37 +874,65 @@ async fn drafts_and_edits(t: &T) {
     let fid = uid(&form);
     // ── drafts ──
     let (_, token) = t.open(None, "long-survey").await;
-    let (_, saved) = t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "answers": {"mail": "asha@example.test", "mood": 9, "nope": 1}, "page": "p2"}))).await.unwrap();
+    let (_, saved) = t
+        .call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "answers": {"mail": "asha@example.test", "mood": 9, "nope": 1}, "page": "p2"})))
+        .await
+        .unwrap();
     let draft = saved["draft"].as_str().unwrap().to_string();
     assert_eq!(saved["revision"], json!(1));
     let (_, opened) = t.call(None, "GET", &format!("/f/long-survey?resume={draft}"), None).await.unwrap();
     assert_eq!(opened["draft"]["answers"], json!({"mail": "asha@example.test"}), "the invalid rating and the unknown key are not kept: {opened}");
     assert_eq!(opened["draft"]["page"], json!("p2"));
-    let again = t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "draft": draft, "revision": 1, "answers": {"mail": "asha@example.test", "mood": 4}}))).await.unwrap().1;
+    let again = t
+        .call(
+            None,
+            "PUT",
+            "/f/long-survey/draft",
+            Some(json!({"token": token, "draft": draft, "revision": 1, "answers": {"mail": "asha@example.test", "mood": 4}})),
+        )
+        .await
+        .unwrap()
+        .1;
     assert_eq!(again["revision"], json!(2));
     let stale = t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "draft": draft, "revision": 1, "answers": {"mood": 1}}))).await;
     assert!(matches!(stale, Err(Error::Conflict(_))), "another tab saved since: {stale:?}");
     let wrong = format!("{}A", &draft[..draft.len() - 1]);
     assert!(matches!(t.call(None, "GET", &format!("/f/long-survey?resume={wrong}"), None).await, Err(Error::NotFound(_))), "a changed secret opens nothing");
-    let (_, sent) = t.call(None, "POST", "/f/long-survey/responses", Some(json!({"token": token, "draft": draft, "answers": {"mail": "asha@example.test", "mood": 4}}))).await.unwrap();
+    let (_, sent) = t
+        .call(None, "POST", "/f/long-survey/responses", Some(json!({"token": token, "draft": draft, "answers": {"mail": "asha@example.test", "mood": 4}})))
+        .await
+        .unwrap();
     assert_eq!(t.count("select count(*) from e_form_draft where tenant_id = $1 and form = $2", fid).await, 0, "sending spends the draft");
     // ── edits ──
     let edit = sent["edit_token"].as_str().expect("an edit link").to_string();
     let (_, mine) = t.call(None, "GET", &format!("/f/long-survey/edit/{edit}"), None).await.unwrap();
     assert_eq!((mine["answers"]["mood"].clone(), mine["revision"].clone()), (json!(4), json!(0)));
-    let (_, changed) = t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 8, "why": "better"}}))).await.unwrap();
+    let (_, changed) = t
+        .call(
+            None,
+            "PUT",
+            &format!("/f/long-survey/edit/{edit}"),
+            Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 8, "why": "better"}})),
+        )
+        .await
+        .unwrap();
     assert_eq!(changed["revision"], json!(1));
     let resp = t.response(&sent).await;
     assert_eq!((resp["answers"]["mood"].clone(), resp["revision"].clone()), (json!(8), json!(1)));
     assert_eq!(resp["revisions"][0]["answers"]["mood"], json!(4), "the replaced answers are kept");
-    let stale = t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 1}}))).await;
+    let stale =
+        t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 1}}))).await;
     assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
-    let other_mail = t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 1, "answers": {"mail": "eve@example.test", "mood": 1}}))).await;
+    let other_mail =
+        t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 1, "answers": {"mail": "eve@example.test", "mood": 1}}))).await;
     assert!(other_mail.is_err(), "the address the response is kept under cannot change: {other_mail:?}");
     let mut tasks = Vec::new();
     for mood in [2, 3] {
         let (t, edit) = (t.clone(), edit.clone());
-        tasks.push(tokio::spawn(async move { t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 1, "answers": {"mail": "asha@example.test", "mood": mood}}))).await }));
+        tasks.push(tokio::spawn(async move {
+            t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 1, "answers": {"mail": "asha@example.test", "mood": mood}})))
+                .await
+        }));
     }
     let mut ok = 0;
     for task in tasks {
@@ -909,7 +943,8 @@ async fn drafts_and_edits(t: &T) {
     assert_eq!(ok, 1, "of two changes at once, one goes through");
     // The window: past it, the link changes nothing.
     t.exec("update e_form_response set submitted_at = submitted_at - interval '4 days' where tenant_id = $1 and id = $2", uid(&resp)).await;
-    let late = t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 2, "answers": {"mail": "asha@example.test", "mood": 5}}))).await;
+    let late =
+        t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 2, "answers": {"mail": "asha@example.test", "mood": 5}}))).await;
     assert!(matches!(late, Err(Error::Forbidden(_))), "{late:?}");
     // Rate: an address saves at most Forms Settings' drafts an hour.
     let settings = t.list(&t.admin, "FormsSettings", json!({})).await;
@@ -926,7 +961,14 @@ async fn drafts_and_edits(t: &T) {
     t.exec("delete from forms_rate where tenant_id = $1 and form_id = $2", fid).await;
     // Erasure reaches a draft's address and answers, and the answers a change replaced.
     let (_, token) = t.open(None, "long-survey").await;
-    t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "answers": {"mail": "asha@example.test", "why": "kept for later"}, "email": "asha@example.test"}))).await.unwrap();
+    t.call(
+        None,
+        "PUT",
+        "/f/long-survey/draft",
+        Some(json!({"token": token, "answers": {"mail": "asha@example.test", "why": "kept for later"}, "email": "asha@example.test"})),
+    )
+    .await
+    .unwrap();
     t.k.erase_personal_data(&t.admin, "asha@example.test", "asked").await.unwrap();
     let left = t.text("select coalesce(string_agg(to_jsonb(d)::text, ' '), '') from e_form_draft d where tenant_id = $1 and form = $2", fid).await;
     assert!(!left.contains("asha@example.test") && !left.contains("kept for later"), "{left}");
@@ -951,27 +993,165 @@ async fn a_form_answers_in_the_respondents_language(t: &T) {
         .await;
     let (_, french) = t.call(None, "GET", "/f/pizza-order?lang=fr", None).await.unwrap();
     let q = &french["form"]["questions"][0];
-    assert_eq!((french["form"]["title"].clone(), french["form"]["language"].clone(), french["form"]["languages"].clone()), (json!("Commande de pizza"), json!("fr"), json!(["fr"])));
-    assert_eq!((q["label"].clone(), q["option_labels"].clone(), q["options"].clone()), (json!("Taille"), json!(["Petite", "Grande"]), json!(["Small", "Large"])));
+    assert_eq!(
+        (french["form"]["title"].clone(), french["form"]["language"].clone(), french["form"]["languages"].clone()),
+        (json!("Commande de pizza"), json!("fr"), json!(["fr"]))
+    );
+    assert_eq!(
+        (q["label"].clone(), q["option_labels"].clone(), q["options"].clone()),
+        (json!("Taille"), json!(["Petite", "Grande"]), json!(["Small", "Large"]))
+    );
     let (_, own) = t.call(None, "GET", "/f/pizza-order?lang=de", None).await.unwrap();
     assert_eq!((own["form"]["title"].clone(), own["form"]["language"].clone()), (json!("Pizza order"), Value::Null), "a language the form does not offer");
     let token = french["token"].as_str().unwrap().to_string();
-    let refused = t.call(None, "POST", "/f/pizza-order/responses", Some(json!({"token": token, "language": "fr", "answers": {"size": "Grande"}}))).await.unwrap_err();
+    let refused =
+        t.call(None, "POST", "/f/pizza-order/responses", Some(json!({"token": token, "language": "fr", "answers": {"size": "Grande"}}))).await.unwrap_err();
     assert_eq!(fields(&refused), ["size"], "what is sent is the form's own option, not its translation");
     let (_, token) = (0, t.open(None, "pizza-order").await.1);
-    let (status, receipt) = t.call(None, "POST", "/f/pizza-order/responses", Some(json!({"token": token, "language": "fr", "answers": {"size": "Large"}}))).await.unwrap();
+    let (status, receipt) =
+        t.call(None, "POST", "/f/pizza-order/responses", Some(json!({"token": token, "language": "fr", "answers": {"size": "Large"}}))).await.unwrap();
     assert_eq!(status, 201);
     assert_eq!((receipt["ending"]["title"].clone(), receipt["message"].clone()), (json!("Merci"), json!("Votre pizza arrive.")), "{receipt}");
     let resp = t.response(&receipt).await;
     assert_eq!((resp["answers"]["size"].clone(), resp["language"].clone()), (json!("Large"), json!("fr")), "results read alike whatever language was shown");
     // A published form needs every text in each language; a draft may be unfinished.
-    let half = t
-        .insert(&t.owner, "Form", json!({"title": "Half done", "languages": "fr, ar", "translations": {"fr": fr}, "questions": questions}))
-        .await;
+    let half = t.insert(&t.owner, "Form", json!({"title": "Half done", "languages": "fr, ar", "translations": {"fr": fr}, "questions": questions})).await;
     let e = t.k.run_action(&t.owner, "Form", uid(&half), "publish", json!({})).await.unwrap_err();
     assert!(fields(&e).contains(&"translations".to_string()), "{e:?}");
     let e = t.k.update(&t.owner, "Form", uid(&form), obj(json!({"languages": "fr, not a code"})), None).await.unwrap_err();
     assert!(fields(&e).contains(&"languages".to_string()), "{e:?}");
+}
+
+/// Results narrowed by answers and counted across two questions: every number follows the filter, a multi-select
+/// choice counts once per choice, the same through the owner's endpoint and the gate, and a spreadsheet's cells are
+/// typed.
+async fn filters_and_cross_tabs(t: &T) {
+    use ferrum_kernel::capability::Invocation;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Customers", "min_fill_seconds": 0, "questions": [
+                {"key": "country", "label": "Country", "question_type": "select", "options": ["IN", "US"], "required": true},
+                {"key": "likes", "label": "Likes", "question_type": "multi_select", "options": ["a", "b", "c"]},
+                {"key": "stars", "label": "Stars", "question_type": "rating"},
+                {"key": "note", "label": "Note", "question_type": "short_text"}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    for (country, likes, stars, note) in
+        [("IN", json!(["a", "b"]), 5, "=1+1"), ("IN", json!(["a"]), 4, ""), ("US", json!(["b", "c"]), 2, ""), ("US", json!(["a", "b", "c"]), 3, "")]
+    {
+        let mut answers = json!({"country": country, "likes": likes, "stars": stars});
+        if !note.is_empty() {
+            answers["note"] = json!(note);
+        }
+        t.respond(None, "customers", answers).await;
+    }
+    let get = |query: String| {
+        let t = t.clone();
+        async move { t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary{query}"), None).await }
+    };
+    assert_eq!(get(String::new()).await.unwrap().1["responses"], json!(4));
+    let india = get(format!("?filter={}", json!([{"key": "country", "op": "eq", "value": "IN"}]))).await.unwrap().1;
+    assert_eq!((india["responses"].clone(), india["filtered"].clone(), india["trend"].clone()), (json!(2), json!(true), json!([])), "{india}");
+    assert_eq!(india["questions"][2]["average"], json!("4.5"), "the averages follow the filter");
+    for (filter, expect) in [
+        (json!([{"key": "stars", "op": "gte", "value": 3}]), 3),
+        (json!([{"key": "country", "op": "in", "value": ["IN", "US"]}, {"key": "stars", "op": "lte", "value": 2}]), 1),
+        (json!([{"key": "likes", "op": "eq", "value": "c"}]), 2),
+        (json!([{"key": "country", "op": "ne", "value": "IN"}]), 2),
+        (json!([{"key": "note", "op": "answered"}]), 1),
+    ] {
+        assert_eq!(get(format!("?filter={filter}")).await.unwrap().1["responses"], json!(expect), "{filter}");
+    }
+    for bad in [json!([{"key": "nope", "op": "eq", "value": 1}]), json!([{"key": "stars", "op": "like", "value": 1}]), json!({"key": "stars"})] {
+        let e = get(format!("?filter={bad}")).await.unwrap_err();
+        assert_eq!(fields(&e), ["filter"], "{bad}");
+    }
+    // A cross-tab counts a multi-select choice once per choice, in the questions' own order.
+    let cross = get("?rows=country&columns=likes".into()).await.unwrap().1["crosstab"].clone();
+    assert_eq!(cross, json!({"rows": ["IN", "US"], "columns": ["a", "b", "c"], "cells": [[2, 1, 0], [1, 2, 2]]}));
+    let e = get("?rows=country".into()).await.unwrap_err();
+    assert_eq!(fields(&e), ["columns"]);
+    let e = get("?rows=country&columns=note".into()).await.unwrap_err();
+    assert_eq!(fields(&e), ["columns"], "a text question has no choices to count by");
+    // The same through the gate, as an agent would ask.
+    let run = |params: Value, key: &str| Invocation::new("forms.form.results", json!({"id": fid.to_string(), "params": params})).key(key);
+    let via =
+        t.k.invoke(
+            &t.owner,
+            run(json!({"filter": json!([{"key": "country", "op": "eq", "value": "US"}]).to_string(), "rows": "country", "columns": "stars"}), "res-1"),
+        )
+        .await
+        .expect("results");
+    assert_eq!((via.result["responses"].clone(), via.result["crosstab"]["cells"].clone()), (json!(2), json!([[1, 1]])), "{:?}", via.result);
+    assert!(matches!(t.k.invoke(&t.other, run(json!({}), "res-2")).await, Err(Error::Forbidden(_) | Error::NotFound(_))), "another user's form");
+    // Exports follow the filter; a spreadsheet is a spreadsheet, and its text cells stay text.
+    let csv = t
+        .raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv?filter={}", json!([{"key": "country", "op": "eq", "value": "IN"}])), None)
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8(csv.body).unwrap().matches("\r\n").count(), 3, "a header and the two Indian responses");
+    let book = t.raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.xlsx"), None).await.unwrap();
+    assert_eq!(book.content_type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    assert!(book.body.starts_with(b"PK"));
+    let made =
+        t.action(&t.owner, "Form", fid, "export", json!({"format": "csv", "filter": json!([{"key": "country", "op": "eq", "value": "US"}]).to_string()})).await;
+    assert_eq!(made["rows"], json!(2), "{made}");
+    assert!(made["file"].as_str().is_some_and(|f| f.starts_with("/files/")), "{made}");
+    let e = t.k.run_action(&t.owner, "Form", fid, "export", json!({"format": "pdf"})).await.unwrap_err();
+    assert_eq!(fields(&e), ["format"]);
+    assert!(t.k.run_action(&t.other, "Form", fid, "export", json!({})).await.is_err(), "another user's form");
+}
+
+/// An anonymous form shows no group of fewer than Forms Settings' minimum: filtered results come back suppressed with
+/// nothing in them, a cross-tab's small cells are empty, and its export takes no filter.
+async fn anonymous_results_refuse_small_groups(t: &T) {
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Pulse", "anonymous": true, "min_fill_seconds": 0, "questions": [
+                {"key": "team", "label": "Team", "question_type": "select", "options": ["Ops", "Dev"], "required": true},
+                {"key": "mood", "label": "Mood", "question_type": "rating", "required": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    for (team, mood) in [("Ops", 5), ("Ops", 4), ("Ops", 4), ("Ops", 3), ("Ops", 5), ("Ops", 5), ("Dev", 1), ("Dev", 2)] {
+        t.respond(None, "pulse", json!({"team": team, "mood": mood})).await;
+    }
+    let sum = |query: String| {
+        let t = t.clone();
+        async move { t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary{query}"), None).await.unwrap().1 }
+    };
+    let all = sum(String::new()).await;
+    assert_eq!((all["responses"].clone(), all["suppressed"].clone(), all["minimum_group"].clone()), (json!(8), json!(false), json!(5)));
+    let ops = sum(format!("?filter={}", json!([{"key": "team", "op": "eq", "value": "Ops"}]))).await;
+    assert_eq!((ops["responses"].clone(), ops["suppressed"].clone()), (json!(6), json!(false)));
+    let dev = sum(format!("?filter={}", json!([{"key": "team", "op": "eq", "value": "Dev"}]))).await;
+    assert_eq!(
+        (dev["responses"].clone(), dev["suppressed"].clone(), dev["questions"].clone()),
+        (Value::Null, json!(true), json!([])),
+        "two answered: a group too small to show"
+    );
+    let cross = sum("?rows=team&columns=mood".into()).await["crosstab"].clone();
+    assert_eq!(cross["rows"], json!(["Ops", "Dev"]));
+    let cells = cross["cells"].as_array().unwrap();
+    assert!(cells[1].as_array().unwrap().iter().all(|c| c.is_null() || c == &json!(0)), "Dev's cells are under the minimum: {cross}");
+    assert!(cells[0].as_array().unwrap().iter().any(|c| c == &json!(3)), "a cell of five or more is shown: {cross}");
+    let e = t
+        .raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv?filter={}", json!([{"key": "team", "op": "eq", "value": "Dev"}])), None)
+        .await
+        .unwrap_err();
+    assert_eq!(fields(&e), ["filter"], "an anonymous form's export takes no filter");
+    let csv = t.raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv"), None).await.unwrap();
+    let text = String::from_utf8(csv.body).unwrap();
+    assert!(!text.contains("respondent_email") && !text.contains("completion_seconds"), "{text}");
+    // A workspace may ask for more.
+    let settings = t.list(&t.admin, "FormsSettings", json!({})).await;
+    t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"anonymous_min_group": 7})), None).await.unwrap();
+    let ops = sum(format!("?filter={}", json!([{"key": "team", "op": "eq", "value": "Ops"}]))).await;
+    assert_eq!(ops["suppressed"], json!(true), "six answered, the minimum is seven now");
+    t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"anonymous_min_group": 5})), None).await.unwrap();
 }
 
 // ───────────────────────────── definitions ─────────────────────────────

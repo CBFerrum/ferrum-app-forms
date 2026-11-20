@@ -12,8 +12,8 @@ use crate::form::FormView;
 use crate::keys;
 use crate::model::Kind;
 use crate::response::{self, Incoming, Respondent, Source};
-use crate::{draft, revise};
 use crate::token::{self, Session, SessionError};
+use crate::{draft, revise};
 use async_trait::async_trait;
 use chrono::Utc;
 use ferrum_domain::reports::read_tx;
@@ -21,6 +21,9 @@ use ferrum_kernel::notify::Audience;
 use ferrum_kernel::{Ctx, Doc, Error, Kernel, Result, Site, SiteRequest, SiteResponse, Tx};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+
+/// A spreadsheet's media type.
+pub(crate) const XLSX_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 /// Answers without files.
 const MAX_JSON: usize = 256 * 1024;
@@ -113,7 +116,8 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
     let hidden_keys = if form.anonymous { vec![] } else { form.hidden_keys() };
     let mut hidden = crate::form::hidden_values(&hidden_keys, &req.query);
     // A draft kept the link's values it was started with; the link now opened wins over them.
-    let kept = resumed.as_ref().and_then(|d| d.get("hidden")).and_then(Value::as_object).map(|m| crate::form::hidden_values(&hidden_keys, m)).unwrap_or_default();
+    let kept =
+        resumed.as_ref().and_then(|d| d.get("hidden")).and_then(Value::as_object).map(|m| crate::form::hidden_values(&hidden_keys, m)).unwrap_or_default();
     for (key, v) in kept {
         hidden.entry(key).or_insert(v);
     }
@@ -162,7 +166,8 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
         Some((id, ws)) => k.brand_by_id(sys.tenant, id).await?.map(|b| b.boot(&ws)),
         None => None,
     };
-    let draft = resumed.as_ref().map(|d| json!({"token": query(req, "resume"), "answers": d.get("answers"), "page": d.get("page"), "revision": d.get("revision")}));
+    let draft =
+        resumed.as_ref().map(|d| json!({"token": query(req, "resume"), "answers": d.get("answers"), "page": d.get("page"), "revision": d.get("revision")}));
     Ok(
         json!({"form": form.public_in(lang.as_deref()), "token": token::session_token(sessions.bytes(), sessions.version(), form.id, session), "prefill": prefill, "hidden": hidden,
               "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand, "draft": draft}),
@@ -446,7 +451,14 @@ async fn owner(k: &Kernel, user: &Ctx, req: &SiteRequest, form: Uuid, rest: &[&s
     let span = Span::parse(query(req, "from"), query(req, "to"))?;
     let mut tx = read_tx(k, user).await?;
     let out = match rest {
-        ["summary"] => json_response(200, &analytics::summary(k, user, &mut tx, form, span).await?),
+        ["summary"] => {
+            let cross = match (query(req, "rows"), query(req, "columns")) {
+                (Some(r), Some(c)) => Some((r, c)),
+                (None, None) => None,
+                _ => return Err(Error::field("columns", "give both the rows and the columns of a cross-tab")),
+            };
+            json_response(200, &analytics::summary(k, user, &mut tx, form, span, query(req, "filter"), cross).await?)
+        }
         ["answers", key] => {
             let limit = match query(req, "limit") {
                 None => 50,
@@ -455,7 +467,7 @@ async fn owner(k: &Kernel, user: &Ctx, req: &SiteRequest, form: Uuid, rest: &[&s
             json_response(200, &analytics::answers_page(k, user, &mut tx, form, key, limit, query(req, "cursor")).await?)
         }
         ["export.csv"] => {
-            let (csv, truncated) = analytics::export_csv(k, user, &mut tx, form, span, query(req, "status")).await?;
+            let (csv, truncated) = analytics::export_csv(k, user, &mut tx, form, span, query(req, "status"), query(req, "filter")).await?;
             let mut r = SiteResponse::text(200, "text/csv; charset=utf-8", csv);
             r.headers.push(("content-disposition".into(), format!("attachment; filename=\"form-responses-{form}.csv\"")));
             r.headers.push(("cache-control".into(), "no-store".into()));
@@ -464,6 +476,18 @@ async fn owner(k: &Kernel, user: &Ctx, req: &SiteRequest, form: Uuid, rest: &[&s
                 r.headers.push(("x-ferrum-truncated".into(), analytics::MAX_EXPORT.to_string()));
             }
             r
+        }
+        ["export.xlsx"] => {
+            let (book, truncated) = analytics::export_xlsx(k, user, &mut tx, form, span, query(req, "status"), query(req, "filter")).await?;
+            let mut headers = vec![
+                ("content-disposition".to_string(), format!("attachment; filename=\"form-responses-{form}.xlsx\"")),
+                ("cache-control".to_string(), "no-store".to_string()),
+                ("x-content-type-options".to_string(), "nosniff".to_string()),
+            ];
+            if truncated {
+                headers.push(("x-ferrum-truncated".into(), analytics::MAX_EXPORT.to_string()));
+            }
+            SiteResponse { status: 200, content_type: XLSX_TYPE.into(), headers, body: book }
         }
         _ => return Err(Error::NotFound("endpoint".into())),
     };

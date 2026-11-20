@@ -11,7 +11,6 @@ use ferrum_kernel::{Ctx, Doc, Error, Kernel, Result, with_retry};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-
 /// Whether a response may still be changed by its link: the form allows it (`Until Closed`: while it is Published;
 /// `For Days`: until that many days after it was sent), and it is not spam.
 pub fn editable(form: &FormView, resp: &Doc, now: DateTime<Utc>) -> Result<()> {
@@ -37,12 +36,13 @@ pub async fn revise(k: &Kernel, sys: &Ctx, form: &FormView, rid: Uuid, revision:
     let sub = evaluate(&form.def, raw, &answers::Env::new(zone(&sys.schema.timezone))).map_err(Error::Validation)?;
     with_retry(|| async {
         let mut tx = k.db.tenant_tx(sys.tenant).await?;
-        let stored: Option<i64> = sqlx::query_scalar("select coalesce(revision, 0)::bigint from e_form_response where tenant_id = $1 and id = $2 and form = $3 for update")
-            .bind(sys.tenant)
-            .bind(rid)
-            .bind(form.id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let stored: Option<i64> =
+            sqlx::query_scalar("select coalesce(revision, 0)::bigint from e_form_response where tenant_id = $1 and id = $2 and form = $3 for update")
+                .bind(sys.tenant)
+                .bind(rid)
+                .bind(form.id)
+                .fetch_optional(&mut *tx)
+                .await?;
         let stored = stored.ok_or_else(|| Error::NotFound("response".into()))?;
         if stored != revision {
             return Err(Error::Conflict("this response was changed elsewhere since you opened it: reload to see it".into()));

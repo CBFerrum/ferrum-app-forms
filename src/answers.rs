@@ -762,7 +762,9 @@ mod tests {
 
     #[test]
     fn a_calculated_value_sent_by_a_client_is_refused() {
-        let d = plain(json!([{"key": "a", "label": "A", "question_type": "number"}, {"key": "t", "label": "T", "question_type": "calculated", "formula": "[a] * 2"}]));
+        let d = plain(
+            json!([{"key": "a", "label": "A", "question_type": "number"}, {"key": "t", "label": "T", "question_type": "calculated", "formula": "[a] * 2"}]),
+        );
         let e = sent(&d, json!({"a": 2, "t": "1000"})).unwrap_err();
         assert_eq!(e.iter().map(|f| (f.field.as_str(), f.message.contains("calculated"))).collect::<Vec<_>>(), [("t", true)]);
         assert_eq!(sent(&d, json!({"a": 2})).unwrap().answers["t"], json!("4"));
@@ -818,9 +820,10 @@ mod tests {
         for c in cases {
             let row = c["row"].as_object().unwrap().clone();
             let f = ferrum_calc::formula::Formula::parse(c["formula"].as_str().unwrap(), &|n: &str| Ok(n.to_string())).unwrap();
-            let got = f.eval(&row).map(|d| d.round_dp_with_strategy(c["decimals"].as_u64().unwrap() as u32, rust_decimal::RoundingStrategy::MidpointAwayFromZero).normalize().to_string());
+            let got = f.eval(&row).map(|d| {
+                d.round_dp_with_strategy(c["decimals"].as_u64().unwrap() as u32, rust_decimal::RoundingStrategy::MidpointAwayFromZero).normalize().to_string()
+            });
             assert_eq!(got.as_deref(), c["value"].as_str(), "{c}");
         }
     }
 }
-

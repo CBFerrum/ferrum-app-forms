@@ -4,6 +4,7 @@
 //! else's. Percentages and averages are exact decimals rounded half away from zero to 2 places.
 
 use crate::answers::{display, zone};
+use crate::filter::{self, Cond, Crosstab};
 use crate::form::FormView;
 use crate::model::{Definition, Kind, Question};
 use chrono::offset::LocalResult;
@@ -36,7 +37,7 @@ fn avg(sum: Decimal, n: i64) -> Value {
     if n == 0 { Value::Null } else { decimal_value(r2(sum / Decimal::from(n))) }
 }
 
-fn number(v: &Value) -> Option<Decimal> {
+pub(crate) fn number(v: &Value) -> Option<Decimal> {
     match v {
         Value::Number(n) => Decimal::from_str(&n.to_string()).ok(),
         Value::String(s) => Decimal::from_str(s).ok(),
@@ -429,8 +430,17 @@ pub async fn readable_form(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form: Uuid) -> Re
 
 type Row = (Uuid, DateTime<Utc>, Option<Value>, Option<i64>, Option<Decimal>, Option<Decimal>, Option<String>);
 
-/// Feeds every readable, non-spam response of the form within `span` to `summary`, in batches.
-async fn summarize(ctx: &Ctx, tx: &mut Tx, form: &FormView, span: Option<Span>, summary: &mut Summary) -> Result<()> {
+/// Feeds every readable, non-spam response of the form within `span` that meets `conds` to `summary` (and to the
+/// cross-tab, when there is one), in batches.
+async fn summarize(
+    ctx: &Ctx,
+    tx: &mut Tx,
+    form: &FormView,
+    span: Option<Span>,
+    conds: &[Cond],
+    summary: &mut Summary,
+    mut cross: Option<(&Question, &Question, &mut Crosstab)>,
+) -> Result<()> {
     let tz = zone(&ctx.schema.timezone);
     let mut after: Option<(DateTime<Utc>, Uuid)> = None;
     loop {
@@ -445,7 +455,13 @@ async fn summarize(ctx: &Ctx, tx: &mut Tx, form: &FormView, span: Option<Span>, 
         for (_, _, answers, seconds, score, max, result) in &rows {
             let empty = Map::new();
             let answers = answers.as_ref().and_then(Value::as_object).unwrap_or(&empty);
+            if !filter::matches(conds, answers) {
+                continue;
+            }
             summary.add(&form.def, answers, *seconds, score.zip(*max), result.as_deref());
+            if let Some((rq, cq, tab)) = cross.as_mut() {
+                tab.add(rq, cq, answers);
+            }
         }
         match rows.last() {
             Some(last) if rows.len() as i64 == BATCH => after = Some((last.1, last.0)),
@@ -506,12 +522,52 @@ async fn views(tx: &mut Tx, tenant: Uuid, form: Uuid, span: Option<Span>) -> Res
         .await?)
 }
 
-/// The whole analytics of a form for `span` (all time when None); the trend covers the span, or
-/// the last 30 days when it is open.
-pub async fn summary(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form_id: Uuid, span: Option<Span>) -> Result<Value> {
+/// A question a cross-tab may count by: one with choices, a rating or a yes/no.
+fn cross_question<'a>(form: &'a FormView, key: &str, field: &str) -> Result<&'a Question> {
+    let q = form.def.question(key).ok_or_else(|| Error::field(field, format!("'{key}' is not a question of this form")))?;
+    match q.kind {
+        Kind::Select | Kind::Dropdown | Kind::MultiSelect | Kind::Likert | Kind::Checkbox | Kind::Rating | Kind::Nps => Ok(q),
+        _ => Err(Error::field(field, format!("'{key}' has no choices to count by: use a choice, a rating or a yes/no question"))),
+    }
+}
+
+/// An anonymous form's smallest group shown (Forms Settings; 5 until it is saved).
+pub async fn min_group(tx: &mut Tx, tenant: Uuid) -> Result<i64> {
+    Ok(sqlx::query_scalar::<_, Option<i64>>("select anonymous_min_group::bigint from e_forms_settings where tenant_id = $1 limit 1")
+        .bind(tenant)
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten()
+        .unwrap_or(5)
+        .max(1))
+}
+
+/// The whole analytics of a form for `span` (all time when None), over the responses that meet `filter` (a list of
+/// conditions as JSON text), and a cross-tab of `cross` = (rows, columns) questions when asked; the trend covers the
+/// span, or the last 30 days when it is open. An anonymous form shows no group under its minimum: a filtered result of
+/// fewer responses comes back `suppressed` with nothing in it, and a cross-tab cell under it is `null`.
+pub async fn summary(
+    k: &Kernel,
+    ctx: &Ctx,
+    tx: &mut Tx,
+    form_id: Uuid,
+    span: Option<Span>,
+    filter_text: Option<&str>,
+    cross: Option<(&str, &str)>,
+) -> Result<Value> {
     let form = readable_form(k, ctx, tx, form_id).await?;
+    let conds = filter::parse_filter(&form.def, filter_text)?;
+    let qs = match cross {
+        Some((r, c)) => Some((cross_question(&form, r, "rows")?, cross_question(&form, c, "columns")?)),
+        None => None,
+    };
+    let min = if form.anonymous { Some(min_group(tx, ctx.tenant).await?) } else { None };
     let mut sum = Summary::new(&form.def);
-    summarize(ctx, tx, &form, span, &mut sum).await?;
+    let mut tab = Crosstab::default();
+    summarize(ctx, tx, &form, span, &conds, &mut sum, qs.map(|(r, c)| (r, c, &mut tab))).await?;
+    let responses = sum.responses();
+    let narrowed = !conds.is_empty() || qs.is_some();
+    let suppressed = narrowed && min.is_some_and(|m| responses > 0 && responses < m);
     let today = ctx.today();
     let trend_span = match span {
         None => Span { from: today - Duration::days(29), to: today },
@@ -520,23 +576,29 @@ pub async fn summary(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form_id: Uuid, span: Op
             Span { from: s.from.max(to - Duration::days(MAX_TREND_DAYS - 1)), to }
         }
     };
-    let trend = trend(ctx, tx, form.id, trend_span).await?;
-    let spam = spam_count(ctx, tx, form.id, span).await?;
-    let views = views(tx, ctx.tenant, form.id, span).await?;
-    let responses = sum.responses();
+    // The trend, spam and views are counted over every response: beside a filtered result they would say something else.
+    let (trend, spam, views) = if narrowed {
+        (vec![], 0, 0)
+    } else {
+        (trend(ctx, tx, form.id, trend_span).await?, spam_count(ctx, tx, form.id, span).await?, views(tx, ctx.tenant, form.id, span).await?)
+    };
     Ok(json!({
         "form": {"id": form.id, "title": form.title, "kind": form.text("kind"), "status": form.status, "slug": form.slug},
         "from": span.map(|s| s.from.to_string()),
         "to": span.map(|s| s.to.to_string()),
-        "responses": responses,
+        "filtered": !conds.is_empty(),
+        "suppressed": suppressed,
+        "minimum_group": min,
+        "responses": if suppressed { Value::Null } else { json!(responses) },
         "spam": spam,
         "views": views,
         // Responses per view of the form page (views are counted when the definition is fetched).
-        "completion_rate": if views == 0 { Value::Null } else { pct(responses.min(views), views) },
-        "completion_time": sum.completion_time(),
-        "quiz": if form.quiz { sum.quiz() } else { Value::Null },
+        "completion_rate": if views == 0 || suppressed { Value::Null } else { pct(responses.min(views), views) },
+        "completion_time": if suppressed { Value::Null } else { sum.completion_time() },
+        "quiz": if form.quiz && !suppressed { sum.quiz() } else { Value::Null },
         "trend": trend,
-        "questions": sum.questions(&form.def),
+        "questions": if suppressed { vec![] } else { sum.questions(&form.def) },
+        "crosstab": match qs { Some((r, c)) if !suppressed => tab.json(r, c, min), _ => Value::Null },
     }))
 }
 
@@ -605,9 +667,27 @@ type ExportRow = (
     Option<Value>,
 );
 
-/// A form's responses as CSV, one column per question key (matrix rows as `key[row]`). Returns
-/// the text and whether it stopped at [`MAX_EXPORT`] rows.
-pub async fn export_csv(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form_id: Uuid, span: Option<Span>, status: Option<&str>) -> Result<(String, bool)> {
+/// What an export holds before it is written as a file: a header, which columns hold numbers, and the rows as text.
+pub struct Table {
+    pub header: Vec<String>,
+    pub numeric: Vec<bool>,
+    pub rows: Vec<Vec<String>>,
+    /// It stopped at [`MAX_EXPORT`] rows.
+    pub truncated: bool,
+}
+
+/// A form's responses, one column per question key (matrix rows as `key[row]`), those that meet `filter`. An anonymous
+/// form's export is the day a response came and its answers: it takes no filter, since the few responses that meet one
+/// could single out whoever sent them.
+pub async fn export_table(
+    k: &Kernel,
+    ctx: &Ctx,
+    tx: &mut Tx,
+    form_id: Uuid,
+    span: Option<Span>,
+    status: Option<&str>,
+    filter_text: Option<&str>,
+) -> Result<Table> {
     ctx.require("FormResponse", Action::Export)?;
     let form = readable_form(k, ctx, tx, form_id).await?;
     if let Some(st) = status
@@ -615,27 +695,32 @@ pub async fn export_csv(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form_id: Uuid, span:
     {
         return Err(Error::field("status", "use New, Reviewed or Spam"));
     }
+    let conds = filter::parse_filter(&form.def, filter_text)?;
+    if form.anonymous && !conds.is_empty() {
+        return Err(Error::field("filter", "an anonymous form's export takes no filter: the few responses that meet one could single out who sent them"));
+    }
     let tz = zone(&ctx.schema.timezone);
     let mut header: Vec<String> = ["number", "submitted_at", "status", "source"].map(String::from).to_vec();
+    let mut numeric = vec![false; header.len()];
     if !form.anonymous {
         header.extend(["respondent_email", "respondent_name"].map(String::from));
-    }
-    if !form.anonymous {
         header.push("completion_seconds".into());
+        numeric.extend([false, false, true]);
     }
     if form.quiz {
         header.extend(["score", "max_score", "quiz_result"].map(String::from));
+        numeric.extend([true, true, false]);
     }
     for q in form.def.answerable() {
         if q.kind == Kind::Matrix {
             header.extend(q.rows.iter().map(|r| format!("{}[{r}]", q.key)));
+            numeric.extend(q.rows.iter().map(|_| false));
         } else {
             header.push(q.key.clone());
+            numeric.push(matches!(q.kind, Kind::Number | Kind::Decimal | Kind::Rating | Kind::Nps | Kind::Calculated));
         }
     }
-    let mut out = String::from("\u{feff}");
-    out.push_str(&line(&header));
-    let mut written = 0usize;
+    let mut rows: Vec<Vec<String>> = Vec::new();
     let mut after: Option<(DateTime<Utc>, Uuid)> = None;
     loop {
         let mut qb = responses_of(
@@ -653,10 +738,15 @@ pub async fn export_csv(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form_id: Uuid, span:
             qb.push(" and (a.created_at, a.id) > (").push_bind(ts).push(", ").push_bind(rid).push(")");
         }
         qb.push(" order by a.created_at, a.id limit ").push_bind(BATCH);
-        let rows: Vec<ExportRow> = qb.build_query_as().fetch_all(&mut **tx).await?;
-        for r in &rows {
-            if written == MAX_EXPORT {
-                return Ok((out, true));
+        let batch: Vec<ExportRow> = qb.build_query_as().fetch_all(&mut **tx).await?;
+        for r in &batch {
+            let empty = Map::new();
+            let answers = r.12.as_ref().and_then(Value::as_object).unwrap_or(&empty);
+            if !filter::matches(&conds, answers) {
+                continue;
+            }
+            if rows.len() == MAX_EXPORT {
+                return Ok(Table { header, numeric, rows, truncated: true });
             }
             let opt = |v: &Option<String>| v.clone().unwrap_or_default();
             // An anonymous form keeps the day a response came, so the export gives that day.
@@ -673,8 +763,6 @@ pub async fn export_csv(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form_id: Uuid, span:
                     opt(&r.11),
                 ]);
             }
-            let empty = Map::new();
-            let answers = r.12.as_ref().and_then(Value::as_object).unwrap_or(&empty);
             for q in form.def.answerable() {
                 let v = answers.get(&q.key).unwrap_or(&Value::Null);
                 match q.kind {
@@ -695,14 +783,75 @@ pub async fn export_csv(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form_id: Uuid, span:
                     _ => cells.push(display(q, v)),
                 }
             }
-            out.push_str(&line(&cells));
-            written += 1;
+            rows.push(cells);
         }
-        match rows.last() {
-            Some(last) if rows.len() as i64 == BATCH => after = Some((last.1, last.0)),
-            _ => return Ok((out, false)),
+        match batch.last() {
+            Some(last) if batch.len() as i64 == BATCH => after = Some((last.1, last.0)),
+            _ => return Ok(Table { header, numeric, rows, truncated: false }),
         }
     }
+}
+
+/// A form's responses as a file for the `export` operation: its bytes, its rows and whether it stopped at
+/// [`MAX_EXPORT`] rows.
+pub async fn export_file(
+    k: &Kernel,
+    ctx: &Ctx,
+    tx: &mut Tx,
+    form_id: Uuid,
+    span: Option<Span>,
+    status: Option<&str>,
+    filter_text: Option<&str>,
+    xlsx: bool,
+) -> Result<(Vec<u8>, usize, bool)> {
+    let t = export_table(k, ctx, tx, form_id, span, status, filter_text).await?;
+    let bytes = if xlsx {
+        let title = readable_form(k, ctx, tx, form_id).await?.title;
+        crate::xlsx::workbook(&title, &t.header, &t.numeric, &t.rows)?
+    } else {
+        let mut out = String::from("\u{feff}");
+        out.push_str(&line(&t.header));
+        for r in &t.rows {
+            out.push_str(&line(r));
+        }
+        out.into_bytes()
+    };
+    Ok((bytes, t.rows.len(), t.truncated))
+}
+
+/// A form's responses as CSV. Returns the text and whether it stopped at [`MAX_EXPORT`] rows.
+pub async fn export_csv(
+    k: &Kernel,
+    ctx: &Ctx,
+    tx: &mut Tx,
+    form_id: Uuid,
+    span: Option<Span>,
+    status: Option<&str>,
+    filter_text: Option<&str>,
+) -> Result<(String, bool)> {
+    let t = export_table(k, ctx, tx, form_id, span, status, filter_text).await?;
+    let mut out = String::from("\u{feff}");
+    out.push_str(&line(&t.header));
+    for r in &t.rows {
+        out.push_str(&line(r));
+    }
+    Ok((out, t.truncated))
+}
+
+/// A form's responses as a spreadsheet: numbers as numbers, text as text. Returns the file and whether it stopped at
+/// [`MAX_EXPORT`] rows.
+pub async fn export_xlsx(
+    k: &Kernel,
+    ctx: &Ctx,
+    tx: &mut Tx,
+    form_id: Uuid,
+    span: Option<Span>,
+    status: Option<&str>,
+    filter_text: Option<&str>,
+) -> Result<(Vec<u8>, bool)> {
+    let t = export_table(k, ctx, tx, form_id, span, status, filter_text).await?;
+    let title = readable_form(k, ctx, tx, form_id).await?.title;
+    Ok((crate::xlsx::workbook(&title, &t.header, &t.numeric, &t.rows)?, t.truncated))
 }
 
 #[cfg(test)]

@@ -5,9 +5,9 @@
 use crate::answers;
 use crate::files::{self, FileType};
 use crate::logic::Condition;
-use ferrum_calc::formula::Formula;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use chrono_tz::Tz;
+use ferrum_calc::formula::Formula;
 use ferrum_kernel::FieldError;
 use regex::{Regex, RegexBuilder};
 use rust_decimal::Decimal;
@@ -409,9 +409,8 @@ impl Definition {
                 let mb = r.get("max_file_mb").and_then(Value::as_i64).unwrap_or(FILE_MB_DEFAULT as i64);
                 q.max_file_bytes = (mb.clamp(1, files::MAX_FILE_MB as i64) as usize) << 20;
             }
-            q.allow_prefill = kind.sent()
-                && !matches!(kind, Kind::File | Kind::Matrix | Kind::Ranking)
-                && r.get("allow_prefill").and_then(Value::as_bool).unwrap_or(false);
+            q.allow_prefill =
+                kind.sent() && !matches!(kind, Kind::File | Kind::Matrix | Kind::Ranking) && r.get("allow_prefill").and_then(Value::as_bool).unwrap_or(false);
             if let Some(src) = Some(text(r, "visible_if")).filter(|s| !s.is_empty()) {
                 match Condition::compile(src, &earlier, &answerable) {
                     Ok(c) => {
@@ -578,7 +577,14 @@ fn parse_jumps(
         let target = keys.iter().zip(kinds).enumerate().find(|(j, (k, kind))| *j > i && **k == to && matches!(kind, Kind::PageBreak | Kind::Ending));
         if target.is_none() {
             let elsewhere = keys.iter().position(|k| *k == to).is_some();
-            err("jump_rules", format!("rule {}: {}", n + 1, if elsewhere { "jumps only go forward, to a later page or ending" } else { "go to a page break or an ending of this form" }));
+            err(
+                "jump_rules",
+                format!(
+                    "rule {}: {}",
+                    n + 1,
+                    if elsewhere { "jumps only go forward, to a later page or ending" } else { "go to a page break or an ending of this form" }
+                ),
+            );
             continue;
         }
         match Condition::compile(when, earlier, all) {
@@ -877,10 +883,17 @@ mod tests {
         );
         assert!(errors.is_empty(), "{errors:?}");
         let public = def.questions[2].public();
-        assert_eq!((public["formula"].clone(), public["decimals"].clone(), public["show_to_respondent"].clone()), (json!("[qty] * [size]"), json!(1), json!(false)));
+        assert_eq!(
+            (public["formula"].clone(), public["decimals"].clone(), public["show_to_respondent"].clone()),
+            (json!("[qty] * [size]"), json!(1), json!(false))
+        );
         assert!(public.get("required").is_none(), "nobody answers a calculated question");
         assert_eq!(def.questions[1].public()["option_values"], json!(["10", "12.5"]));
-        assert!(has(&errors_of(json!([{"key": "s", "label": "S", "question_type": "select", "options": ["a", "b"], "option_values": ["1"]}]), false), "option_values", 0));
+        assert!(has(
+            &errors_of(json!([{"key": "s", "label": "S", "question_type": "select", "options": ["a", "b"], "option_values": ["1"]}]), false),
+            "option_values",
+            0
+        ));
     }
 
     #[test]
@@ -920,4 +933,3 @@ mod tests {
         assert!(def.question("minors").is_none(), "an ending has no answer");
     }
 }
-

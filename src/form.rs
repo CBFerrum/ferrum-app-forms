@@ -639,6 +639,33 @@ impl DocHook for FormHook {
                 let created = hc.kernel.insert_tx(hc.ctx, hc.tx, "Form", copy).await?;
                 Ok(Some(json!({"entity": "Form", "id": created.get("id"), "slug": created.get("slug")})))
             }
+            "results" => {
+                let text = |k: &str| params.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+                let span = crate::analytics::Span::parse(text("from"), text("to"))?;
+                let cross = match (text("rows"), text("columns")) {
+                    (Some(r), Some(c)) => Some((r, c)),
+                    (None, None) => None,
+                    _ => return Err(Error::field("columns", "give both the rows and the columns of a cross-tab")),
+                };
+                Ok(Some(crate::analytics::summary(hc.kernel, hc.ctx, hc.tx, form, span, text("filter"), cross).await?))
+            }
+            "export" => {
+                let text = |k: &str| params.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+                let xlsx = match text("format").unwrap_or("xlsx") {
+                    "xlsx" => true,
+                    "csv" => false,
+                    _ => return Err(Error::field("format", "use xlsx or csv")),
+                };
+                let span = crate::analytics::Span::parse(text("from"), text("to"))?;
+                let (bytes, rows, truncated) =
+                    crate::analytics::export_file(hc.kernel, hc.ctx, hc.tx, form, span, text("status"), text("filter"), xlsx).await?;
+                let (ext, content_type) = if xlsx { ("xlsx", crate::site::XLSX_TYPE) } else { ("csv", "text/csv; charset=utf-8") };
+                let name = format!("{}-responses.{ext}", s(doc, "slug").unwrap_or("form"));
+                // ponytail: the file is stored beside the action's transaction (the store takes a connection of its own);
+                // one the action then rolls back leaves a file nothing names, as the platform's own documents do.
+                let stored = hc.kernel.store_file(hc.ctx, Some(("Form", form)), &name, content_type, &bytes).await?;
+                Ok(Some(json!({"file": stored.get("url"), "rows": rows, "truncated": truncated})))
+            }
             "allow_embedding" => {
                 let view = FormView::from_doc(doc.clone(), zone(&hc.ctx.schema.timezone))?;
                 Ok(Some(allow_embedding(hc, &view, params).await?))

@@ -68,12 +68,11 @@ pub fn kept_answers(form: &FormView, raw: &Map<String, Value>, tz: chrono_tz::Tz
 pub async fn load(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, token: &str) -> Result<Doc> {
     let gone = || Error::NotFound("this link has expired: start the form again".into());
     let r = Resume::read(token).ok_or_else(gone)?;
-    let row: Option<(Uuid, String)> =
-        sqlx::query_as("select form, token_hash from e_form_draft where tenant_id = $1 and id = $2 and expires_at > now()")
-            .bind(sys.tenant)
-            .bind(r.draft)
-            .fetch_optional(&mut **tx)
-            .await?;
+    let row: Option<(Uuid, String)> = sqlx::query_as("select form, token_hash from e_form_draft where tenant_id = $1 and id = $2 and expires_at > now()")
+        .bind(sys.tenant)
+        .bind(r.draft)
+        .fetch_optional(&mut **tx)
+        .await?;
     match row {
         Some((f, hash)) if f == form.id && same(&hash, &r.hash()) => k.get_tx(sys, tx, "FormDraft", r.draft, false).await,
         _ => Err(gone()),
@@ -205,13 +204,7 @@ pub async fn mail_link(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, emai
     values.insert("form_title".into(), json!(form.title));
     values.insert("link".into(), json!(format!("{}?resume={resume}", crate::site::public_path(sys, form))));
     values.insert("expires_on".into(), json!((Utc::now() + Duration::days(days)).date_naive().to_string()));
-    let m = Message {
-        template: "forms.resume_link".into(),
-        to: vec![Recipient::address(email)],
-        values,
-        secret: vec!["link".into()],
-        ..Default::default()
-    };
+    let m = Message { template: "forms.resume_link".into(), to: vec![Recipient::address(email)], values, secret: vec!["link".into()], ..Default::default() };
     messages::send(k, tx, sys, &m).await?;
     Ok(true)
 }

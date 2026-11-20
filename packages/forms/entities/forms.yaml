@@ -173,6 +173,35 @@
         effect: transactional_action
         returns: {type: object, properties: {page: {type: string}, origins: {type: array, items: {type: string}}}}
         completion: "The workspace's Embedding for this form's page names exactly these sites; its next answer lets them show it in a frame"
+    - name: results
+      label: Results
+      permission: read
+      read_only: true
+      hidden: true
+      params:
+        - {name: from, type: data, label: From, description: "First day counted (YYYY-MM-DD); empty: from the start"}
+        - {name: to, type: data, label: To, description: "Last day counted; empty: up to now"}
+        - {name: filter, type: text, label: Filter, description: "Only responses meeting every condition: a JSON list such as [{\"key\": \"country\", \"op\": \"eq\", \"value\": \"IN\"}] (op: eq, ne, in, gte, lte, answered; at most 10)"}
+        - {name: rows, type: data, label: Cross-tab Rows, description: "The key of a choice, rating or yes/no question to count down the side; with columns"}
+        - {name: columns, type: data, label: Cross-tab Columns, description: "The key of the question to count across the top"}
+      contract:
+        effect: query
+        returns: {type: object, properties: {responses: {type: ["integer", "null"]}, suppressed: {type: boolean}, questions: {type: array}, crosstab: {type: ["object", "null"]}}}
+        completion: "Nothing changes; the numbers cover the responses the caller may read, and an anonymous form shows no group under its minimum"
+    - name: export
+      label: Export Responses
+      permission: read
+      hidden: true
+      params:
+        - {name: format, type: data, label: Format, description: "xlsx (default) or csv"}
+        - {name: from, type: data, label: From, description: "First day exported (YYYY-MM-DD)"}
+        - {name: to, type: data, label: To, description: "Last day exported"}
+        - {name: status, type: data, label: Status, description: "New, Reviewed or Spam; empty: all but spam"}
+        - {name: filter, type: text, label: Filter, description: "As in Results; an anonymous form's export takes none"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {file: {type: string}, rows: {type: integer}, truncated: {type: boolean}}}
+        completion: "The file is stored on the form and its address returned; the caller needs the right to export responses"
     - name: prefill_link
       label: Make a Prefilled Link
       permission: write
@@ -340,6 +369,7 @@
   fields:
     - {name: spam_retention_days, type: int, default: 30, min: 1, max: 3650, description: Responses marked as spam are deleted after this many days}
     - {name: responses_per_hour, type: int, default: 30, min: 0, max: 100000, description: "Public responses one network address may send to one form in an hour (0 = no limit)"}
+    - {name: anonymous_min_group, type: int, default: 5, min: 3, max: 100, description: "An anonymous form's filtered results and cross-tabs show no group of fewer responses than this"}
     - {name: draft_days, type: int, default: 30, min: 1, max: 365, description: "Unfinished answers kept for respondents are deleted after this many days"}
     - {name: drafts_per_hour, type: int, default: 20, min: 0, max: 100000, description: "Drafts one network address may save to one form in an hour (0 = no limit)"}
     - {name: proof_of_work_bits, type: int, default: 18, min: 8, max: 26, description: "How much work a form asking for proof of work wants: each bit doubles it (18 is about a quarter of a second in a browser)"}
