@@ -10,7 +10,18 @@ use ferrum_kernel::{Action, Doc, DocHook, Error, HookCtx, Result};
 use serde_json::{Value, json};
 
 /// What a template gives the form made from it, besides its questions.
-const COPIED: [&str; 6] = ["kind", "description", "layout", "confirmation_message", "passing_score", "reveal_answers"];
+const COPIED: [&str; 10] = [
+    "kind",
+    "description",
+    "layout",
+    "confirmation_message",
+    "passing_score",
+    "reveal_answers",
+    "anonymous",
+    "group_fields",
+    "survey_metric",
+    "metric_question",
+];
 
 pub struct TemplateHook;
 

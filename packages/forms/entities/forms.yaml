@@ -363,6 +363,10 @@
     - {name: confirmation_message, type: text, max_length: 2000}
     - {name: passing_score, type: percent, min: "0", max: "100"}
     - {name: reveal_answers, type: check}
+    - {name: anonymous, type: check, description: "Surveys: the form made keeps no person with an answer"}
+    - {name: group_fields, type: data, max_length: 500, description: "An anonymous survey's groups (department, location)"}
+    - {name: survey_metric, type: select, options: [None, NPS, CSAT, CES], default: None}
+    - {name: metric_question, type: data, max_length: 40}
   actions:
     - name: use_template
       label: Use This Template

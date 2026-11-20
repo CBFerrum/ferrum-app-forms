@@ -124,6 +124,45 @@ seed:
           - {key: experience, label: How would you rate your last experience?, question_type: rating, required: true, max_value: "5"}
           - {key: improve, label: What is one thing we could do better?, question_type: long_text}
           - {key: may_contact, label: You may contact me about my feedback, question_type: checkbox}
+      - template_name: Net Promoter Score (NPS)
+        kind: Survey
+        description: One question from 0 to 10 and why. Other apps send it about a ticket, an order or a visit, and hear the score back.
+        survey_metric: NPS
+        metric_question: nps
+        confirmation_message: Thank you for telling us.
+        questions:
+          - {key: nps, label: How likely are you to recommend us to a friend or colleague?, question_type: nps, required: true}
+          - {key: why, label: What is the main reason for your score?, question_type: long_text}
+      - template_name: Customer satisfaction (CSAT)
+        kind: Survey
+        description: How satisfied someone was with one thing that happened, from 1 to 5.
+        survey_metric: CSAT
+        metric_question: satisfaction
+        confirmation_message: Thank you for your answer.
+        questions:
+          - {key: satisfaction, label: How satisfied were you with how we helped?, question_type: rating, required: true, max_value: "5"}
+          - {key: comment, label: Anything we could have done better?, question_type: long_text}
+      - template_name: Customer effort (CES)
+        kind: Survey
+        description: How easy it was to get what they needed, from 1 to 5.
+        survey_metric: CES
+        metric_question: effort
+        confirmation_message: Thank you for your answer.
+        questions:
+          - {key: effort, label: How easy was it to get what you needed?, question_type: rating, required: true, max_value: "5"}
+          - {key: comment, label: What would have made it easier?, question_type: long_text}
+      - template_name: Employee engagement (anonymous)
+        kind: Survey
+        description: Short pulse questions for a team. Nothing ties an answer to a person; results show only groups of five or more.
+        anonymous: true
+        group_fields: "department, location"
+        confirmation_message: Thank you. Your answers are anonymous.
+        questions:
+          - {key: proud, label: I am proud to work here, question_type: rating, required: true, max_value: "5"}
+          - {key: growth, label: I can grow in my role, question_type: rating, required: true, max_value: "5"}
+          - {key: manager, label: My manager supports me, question_type: rating, required: true, max_value: "5"}
+          - {key: recommend, label: How likely are you to recommend working here to a friend?, question_type: nps}
+          - {key: more, label: What one thing would make work better?, question_type: long_text}
       - template_name: Short quiz
         kind: Quiz
         description: Questions with right answers, marked for you.
