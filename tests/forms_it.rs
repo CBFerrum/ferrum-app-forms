@@ -1232,7 +1232,7 @@ async fn surveys_as_operations(t: &T) {
         .text("select string_agg(payload::text, ' ') from outbox where tenant_id = $1 and topic = 'forms.survey_answered' and record_id = $2", uid(&resp))
         .await;
     assert!(
-        events.contains("\"metric_score\":\"9\"") && events.contains("\"subject_entity\":\"Customer\"") && events.contains(&subject.to_string()),
+        events.contains("\"metric_score\": \"9\"") && events.contains("\"subject_entity\": \"Customer\"") && events.contains(&subject.to_string()),
         "{events}"
     );
     assert!(!events.contains("Quick") && !events.contains("asha@"), "{events}");
