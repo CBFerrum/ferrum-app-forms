@@ -318,6 +318,7 @@ async fn scenario() {
     anonymous_results_refuse_small_groups(&t).await;
     surveys_as_operations(&t).await;
     anonymous_invitation_responses_carry_no_person(&t).await;
+    anonymous_groups_never_show_for_a_group_of_one(&t).await;
     maintenance(&t).await;
     // Last: registering Forms again gives the process that kernel's handle.
     a_closed_vault(&t).await;
@@ -1106,7 +1107,11 @@ async fn filters_and_cross_tabs(t: &T) {
     }
     // A cross-tab counts a multi-select choice once per choice, in the questions' own order.
     let cross = get("?rows=country&columns=likes".into()).await.unwrap().1["crosstab"].clone();
-    assert_eq!(cross, json!({"rows": ["IN", "US"], "columns": ["a", "b", "c"], "cells": [[2, 1, 0], [1, 2, 2]]}));
+    assert_eq!(
+        cross,
+        json!({"rows": ["IN", "US"], "columns": ["a", "b", "c"], "cells": [[2, 1, 0], [1, 2, 2]], "row_totals": [3, 5], "column_totals": [3, 3, 2]}),
+        "a form that names its people withholds nothing"
+    );
     let e = get("?rows=country".into()).await.unwrap_err();
     assert_eq!(fields(&e), ["columns"]);
     let e = get("?rows=country&columns=note".into()).await.unwrap_err();
@@ -1376,9 +1381,14 @@ async fn anonymous_invitation_responses_carry_no_person(t: &T) {
     {
         assert!(resp[k].is_null(), "{k} must not be kept: {}", resp[k]);
     }
-    assert_eq!(resp["hidden"], json!({"department": "Ops"}), "only the group the invitation named");
+    assert!(resp["hidden"].is_null(), "a group is never on a response of an anonymous form: {}", resp["hidden"]);
+    assert_eq!(
+        t.text("select string_agg(name || '=' || value, ',') from forms_group where tenant_id = $1 and response_id = $2", uid(&resp)).await,
+        "department=Ops",
+        "kept beside it, for counts"
+    );
     let row = t.text("select to_jsonb(r)::text from e_form_response r where tenant_id = $1 and id = $2", uid(&resp)).await;
-    for identifying in ["asha@example.test", &asha_id.to_string(), "203.0.113.7"] {
+    for identifying in ["asha@example.test", &asha_id.to_string(), "203.0.113.7", "Ops"] {
         assert!(!row.contains(identifying), "{identifying} in {row}");
     }
     let audit = t
@@ -1414,7 +1424,97 @@ async fn anonymous_invitation_responses_carry_no_person(t: &T) {
     assert_eq!((reminded(asha_id).await, reminded(ravi["invitation"].as_str().unwrap().parse().unwrap()).await), ("1".to_string(), "1".to_string()));
     // The groups can be asked for in results (and a small one is not shown).
     let sum = t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary?rows=department&columns=mood"), None).await.unwrap().1;
-    assert_eq!(sum["crosstab"]["rows"], json!(["Ops"]), "{sum}");
+    assert_eq!(
+        (sum["crosstab"]["rows"].clone(), sum["crosstab"]["cells"].clone(), sum["crosstab"]["row_totals"].clone()),
+        (json!(["Ops"]), json!([[null]]), json!([null])),
+        "{sum}"
+    );
+}
+
+/// A group of one never shows: not on a response, in the list, an export, the plain results, an event, nor as a count under
+/// the minimum; a withheld cell is not found again by subtraction.
+async fn anonymous_groups_never_show_for_a_group_of_one(t: &T) {
+    use ferrum_kernel::capability::Invocation;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Pulse by team", "anonymous": true, "min_fill_seconds": 0, "group_fields": "department",
+                   "questions": [{"key": "mood", "label": "Mood", "question_type": "rating", "required": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    let mut n = 0;
+    for (department, mood, times) in [("Ops", 4, 6), ("Ops", 5, 1), ("Dev", 4, 6), ("Legal", 4, 1)] {
+        for _ in 0..times {
+            n += 1;
+            let sent =
+                t.k.invoke(
+                    &t.owner,
+                    Invocation::new(
+                        "forms.form.send_survey",
+                        json!({"id": fid.to_string(), "params": {"event_key": "pulse", "recipient_email": format!("p{n}@example.test"),
+                    "delivery": "Link", "attributes": {"department": department}}}),
+                    )
+                    .key(&format!("g-{n}")),
+                )
+                .await
+                .expect("sent")
+                .result;
+            let link = sent["link"].as_str().unwrap().to_string();
+            let token = link.split("?i=").nth(1).unwrap().to_string();
+            let session = t.call(None, "GET", &format!("/f/pulse-by-team?i={token}"), None).await.unwrap().1["token"].as_str().unwrap().to_string();
+            let (status, _) = t
+                .call(None, "POST", "/f/pulse-by-team/responses", Some(json!({"token": session, "invitation": token, "answers": {"mood": mood}})))
+                .await
+                .unwrap();
+            assert_eq!(status, 201);
+        }
+    }
+    let sum = |q: String| {
+        let t = t.clone();
+        async move { t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary{q}"), None).await.unwrap().1 }
+    };
+    // Nowhere next to a single response, or beside the plain numbers.
+    let everything = [
+        serde_json::to_string(&t.list(&t.admin, "FormResponse", json!({"form": fid.to_string()})).await).unwrap(),
+        String::from_utf8(t.raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv"), None).await.unwrap().body).unwrap(),
+        sum(String::new()).await.to_string(),
+        t.text("select string_agg(to_jsonb(r)::text, ' ') from e_form_response r where tenant_id = $1 and form = $2", fid).await,
+        t.text("select coalesce(string_agg(payload::text, ' '), '') from outbox where tenant_id = $1 and payload::text like '%' || $2::text || '%'", fid).await,
+    ];
+    for place in &everything {
+        assert!(!place.contains("Legal") && !place.contains("Ops") && !place.contains("Dev"), "a group value beside a response: {place}");
+    }
+    // As counts: a group of one is a withheld cell, with the totals that would give it away.
+    let cross = sum("?rows=department&columns=mood".into()).await["crosstab"].clone();
+    let at = |label: &str| cross["rows"].as_array().unwrap().iter().position(|r| r == label).unwrap();
+    let (ops, dev, legal) = (at("Ops"), at("Dev"), at("Legal"));
+    let cell = |r: usize, c: &str| cross["cells"][r][cross["columns"].as_array().unwrap().iter().position(|x| x == c).unwrap()].clone();
+    assert_eq!(
+        (cell(ops, "4"), cell(ops, "5"), cell(dev, "4"), cell(legal, "4"), cell(dev, "5")),
+        (json!(6), Value::Null, json!(6), Value::Null, json!(0)),
+        "{cross}"
+    );
+    assert_eq!(
+        (cross["row_totals"][ops].clone(), cross["row_totals"][dev].clone(), cross["row_totals"][legal].clone()),
+        (Value::Null, json!(6), Value::Null),
+        "{cross}"
+    );
+    let c4 = cross["columns"].as_array().unwrap().iter().position(|x| x == "4").unwrap();
+    assert_eq!(cross["column_totals"][c4], Value::Null, "the column of a withheld cell shows no total: 13 less 12 would be the one");
+    // A filter on a group of one is too small; on a bigger one, the question's counts under the minimum are withheld too.
+    let legal_only = sum(format!("?filter={}", json!([{"key": "department", "op": "eq", "value": "Legal"}]))).await;
+    assert_eq!((legal_only["suppressed"].clone(), legal_only["responses"].clone()), (json!(true), Value::Null));
+    let ops_only = sum(format!("?filter={}", json!([{"key": "department", "op": "eq", "value": "Ops"}]))).await;
+    assert_eq!(ops_only["responses"], json!(7));
+    let mood = &ops_only["questions"][0];
+    assert!(mood["answered"].is_null() && mood["average"].is_null(), "{mood}");
+    assert!(mood["distribution"].as_array().unwrap().iter().any(|d| d["value"] == json!(5) && d["count"].is_null() && d["percent"].is_null()), "{mood}");
+    assert_eq!(
+        t.count("select count(*) from outbox where tenant_id = $1 and topic = 'forms.survey_answered' and payload ->> 'form' = (select $2::uuid::text)", fid)
+            .await,
+        0
+    );
 }
 
 // ───────────────────────────── definitions ─────────────────────────────

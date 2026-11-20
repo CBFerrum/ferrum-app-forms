@@ -141,18 +141,9 @@ impl Crosstab {
             out
         };
         let (rows, columns) = (ordered(rq, &self.rows), ordered(cq, &self.columns));
-        let cells: Vec<Vec<Value>> = rows
-            .iter()
-            .map(|r| {
-                columns
-                    .iter()
-                    .map(|c| {
-                        let n = self.cells.get(&(r.clone(), c.clone())).copied().unwrap_or(0);
-                        if min.is_some_and(|m| n > 0 && n < m) { Value::Null } else { json!(n) }
-                    })
-                    .collect()
-            })
-            .collect();
-        json!({"rows": rows, "columns": columns, "cells": cells})
+        let raw: Vec<Vec<i64>> = rows.iter().map(|r| columns.iter().map(|c| self.cells.get(&(r.clone(), c.clone())).copied().unwrap_or(0)).collect()).collect();
+        let t = crate::withhold::table(&raw, min);
+        let cells: Vec<Vec<Value>> = t.cells.iter().map(|r| r.iter().map(|n| json!(n)).collect()).collect();
+        json!({"rows": rows, "columns": columns, "cells": cells, "row_totals": t.row_totals, "column_totals": t.column_totals})
     }
 }

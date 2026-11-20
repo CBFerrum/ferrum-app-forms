@@ -444,7 +444,12 @@ async fn summarize(
     let tz = zone(&ctx.schema.timezone);
     let mut after: Option<(DateTime<Utc>, Uuid)> = None;
     loop {
-        let mut qb = responses_of(ctx, "a.id, a.created_at, a.answers, a.completion_seconds, a.score, a.max_score, a.quiz_result, a.hidden", form.id)?;
+        let mut qb = responses_of(
+            ctx,
+            "a.id, a.created_at, a.answers, a.completion_seconds, a.score, a.max_score, a.quiz_result, \
+             coalesce(a.hidden, (select jsonb_object_agg(g.name, g.value) from forms_group g where g.tenant_id = a.tenant_id and g.response_id = a.id))",
+            form.id,
+        )?;
         qb.push(" and a.status <> 'Spam'");
         within(&mut qb, span, tz);
         if let Some((ts, rid)) = after {
@@ -590,8 +595,12 @@ pub async fn summary(
     let mut tab = Crosstab::default();
     summarize(ctx, tx, &form, span, &conds, &mut sum, qs.as_ref().map(|(r, c)| (r, c, &mut tab))).await?;
     let responses = sum.responses();
-    let questions = sum.questions(&form.def);
+    let mut questions = sum.questions(&form.def);
     let narrowed = !conds.is_empty() || qs.is_some();
+    // An anonymous form's narrowed result: each count under the minimum is withheld (and what it could be found from).
+    if let Some(m) = min.filter(|_| narrowed) {
+        crate::withhold::questions(&mut questions, m);
+    }
     let suppressed = narrowed && min.is_some_and(|m| responses > 0 && responses < m);
     let today = ctx.today();
     let trend_span = match span {

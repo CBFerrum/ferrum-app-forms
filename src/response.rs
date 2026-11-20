@@ -82,6 +82,8 @@ struct Prepared {
     draft: Option<String>,
     /// The invitation: answered once, by a claim made in the response's transaction.
     invite: Option<Invite>,
+    /// An anonymous survey's groups the invitation named: kept apart from the response (`forms_group`), never on it.
+    groups: Vec<(String, String)>,
 }
 
 enum Written {
@@ -182,18 +184,20 @@ fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<U
         spam,
         draft: inc.draft.filter(|_| !spam).map(str::to_string),
         invite: inc.invitation.filter(|_| !spam).cloned(),
+        groups: groups_of(form, inc),
     })
 }
 
-/// The hidden values a response keeps: a link's (never on an anonymous form) and the groups an invitation named
-/// (a survey's department or location; on an anonymous one only its group fields, which no link can fill).
+/// The hidden values a response keeps: a link's and the groups an invitation named (a survey's department or location).
+/// An anonymous form keeps none on the response at all: its groups go to `forms_group` (see [`groups_of`]).
 fn kept_hidden(form: &FormView, inc: &Incoming<'_>) -> Value {
-    let mut kept = if form.anonymous { Map::new() } else { inc.hidden.clone() };
+    if form.anonymous {
+        return Value::Null;
+    }
+    let mut kept = inc.hidden.clone();
     if let Some(i) = inc.invitation {
         let mut allowed = form.group_keys();
-        if !form.anonymous {
-            allowed.extend(form.hidden_keys());
-        }
+        allowed.extend(form.hidden_keys());
         for (k, v) in &i.attributes {
             if allowed.contains(k) {
                 kept.entry(k.clone()).or_insert_with(|| v.clone());
@@ -201,6 +205,16 @@ fn kept_hidden(form: &FormView, inc: &Incoming<'_>) -> Value {
         }
     }
     if kept.is_empty() { Value::Null } else { Value::Object(kept) }
+}
+
+/// The groups an anonymous survey's invitation named, among the form's group fields: they are kept beside the response,
+/// read only as dimensions of counts where cells under the minimum are withheld, and shown with no single response.
+fn groups_of(form: &FormView, inc: &Incoming<'_>) -> Vec<(String, String)> {
+    let allowed = form.group_keys();
+    match inc.invitation.filter(|_| form.anonymous) {
+        Some(i) => i.attributes.iter().filter(|(k, _)| allowed.contains(k)).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
+        None => Vec::new(),
+    }
 }
 
 /// The response of a form session, if one was already written.
@@ -384,6 +398,16 @@ async fn write(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, p: &Prepared
         k.set_values_tx(sys, tx, "FormInvitation", inv.id, v).await?;
         let score = s(&p.doc, "metric_score").and_then(|v| v.parse::<Decimal>().ok());
         crate::invitation::announce(tx, tenant, form, inv, rid, 0, score).await?;
+    }
+    for (name, value) in &p.groups {
+        sqlx::query("insert into forms_group (tenant_id, form_id, response_id, name, value) values ($1, $2, $3, $4, $5)")
+            .bind(tenant)
+            .bind(form.id)
+            .bind(rid)
+            .bind(name)
+            .bind(value)
+            .execute(&mut **tx)
+            .await?;
     }
     // The answers were sent: the draft they finished goes with them, or never.
     if let Some(token) = &p.draft {
