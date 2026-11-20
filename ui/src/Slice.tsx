@@ -32,6 +32,9 @@ export interface Crosstab {
   rows: string[];
   columns: string[];
   cells: (number | null)[][];
+  /** A total the server withheld (it would give a withheld cell away) is null. */
+  row_totals?: (number | null)[];
+  column_totals?: (number | null)[];
 }
 
 const OPS: [string, string][] = [
@@ -107,6 +110,17 @@ export function SliceBar({ asked, groups, slice, set }: { asked: Asked[]; groups
   );
 }
 
+/** A count, or a dash where the server withheld it (fewer than the minimum, or a total that would give one away). */
+function cellOf(n: number | null | undefined, minimum: number | null) {
+  return n === null || n === undefined ? (
+    <span className="faint" title={minimum ? t("fewer than {minimum}", { minimum }) : undefined}>
+      {"–"}
+    </span>
+  ) : (
+    n
+  );
+}
+
 /** Responses counted by one answer and another: each choice of a multi-select counts once. */
 export function CrosstabTable({ data, minimum }: { data: Crosstab; minimum: number | null }) {
   return (
@@ -120,6 +134,7 @@ export function CrosstabTable({ data, minimum }: { data: Crosstab; minimum: numb
                 {isolate(c)}
               </th>
             ))}
+            {data.row_totals && <th scope="col">{t("Total")}</th>}
           </tr>
         </thead>
         <tbody>
@@ -128,11 +143,23 @@ export function CrosstabTable({ data, minimum }: { data: Crosstab; minimum: numb
               <th scope="row">{isolate(r)}</th>
               {data.cells[i].map((n, j) => (
                 <td key={data.columns[j]} className="num">
-                  {n === null ? <span className="faint" title={minimum ? t("fewer than {minimum}", { minimum }) : undefined}>{"–"}</span> : n}
+                  {cellOf(n, minimum)}
                 </td>
               ))}
+              {data.row_totals && <td className="num">{cellOf(data.row_totals[i], minimum)}</td>}
             </tr>
           ))}
+          {data.column_totals && (
+            <tr>
+              <th scope="row">{t("Total")}</th>
+              {data.column_totals.map((n, j) => (
+                <td key={data.columns[j]} className="num">
+                  {cellOf(n, minimum)}
+                </td>
+              ))}
+              {data.row_totals && <td />}
+            </tr>
+          )}
         </tbody>
       </table>
     </div>
