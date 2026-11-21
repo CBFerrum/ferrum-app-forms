@@ -1414,14 +1414,32 @@ async fn anonymous_invitation_responses_carry_no_person(t: &T) {
     let (status, again) = post(opened["token"].as_str().unwrap().to_string()).await;
     assert_eq!((status, again["replayed"].clone()), (200, json!(true)), "{again}");
     assert_eq!(t.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", fid).await, 1);
-    // Reminders go to every invitation, answered or not: what was sent says nothing of who answered.
+    // Reminders go to every invitation that was mailed, whoever answered: what was sent says nothing of who answered. (One
+    // given as a link has no mail to remind by.)
+    let mut mailed = Vec::new();
+    for (n, email) in ["m1@example.test", "m2@example.test"].into_iter().enumerate() {
+        let made = t
+            .k
+            .invoke(
+                &t.owner,
+                Invocation::new(
+                    "forms.form.send_survey",
+                    json!({"id": fid.to_string(), "params": {"event_key": "cycle-1", "recipient_email": email, "delivery": "Email", "attributes": "{\"department\": \"Dev\"}"}}),
+                )
+                .key(format!("m-{n}")),
+            )
+            .await
+            .expect("mailed")
+            .result;
+        mailed.push(made["invitation"].as_str().unwrap().parse::<Uuid>().unwrap());
+    }
     t.exec("update e_form_invitation set sent_at = now() - interval '8 days', expires_at = now() + interval '6 days' where tenant_id = $1 and form = (select $2::uuid)", fid).await;
     ferrum_app_forms::maintenance(&t.k, t.tenant).await.expect("maintenance");
     let reminded = |id: Uuid| {
         let t = t.clone();
         async move { t.text("select reminders_sent::text from e_form_invitation where tenant_id = $1 and id = $2", id).await }
     };
-    assert_eq!((reminded(asha_id).await, reminded(ravi["invitation"].as_str().unwrap().parse().unwrap()).await), ("1".to_string(), "1".to_string()));
+    assert_eq!((reminded(mailed[0]).await, reminded(mailed[1]).await, reminded(asha_id).await), ("1".to_string(), "1".to_string(), "0".to_string()));
     // The groups can be asked for in results (and a small one is not shown).
     let sum = t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary?rows=department&columns=mood"), None).await.unwrap().1;
     assert_eq!(
