@@ -7,7 +7,7 @@
 
 <br>
 
-[![Version](https://img.shields.io/badge/version-0.8.1-30a67d?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0-30a67d?style=flat-square)](CHANGELOG.md)
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue?style=flat-square)](LICENSE)
 [![Ferrum platform](https://img.shields.io/badge/runs%20on-Ferrum-2f5bea?style=flat-square)](https://github.com/CBFerrum/Ferrum)
 [![CI](https://github.com/CBFerrum/ferrum-app-forms/actions/workflows/ci.yml/badge.svg)](https://github.com/CBFerrum/ferrum-app-forms/actions/workflows/ci.yml)
@@ -38,7 +38,7 @@ Ferrum Forms is for teams that collect information from customers, applicants, m
 
 | | |
 |---|---|
-| 📦 **Version** | 0.8.1 |
+| 📦 **Version** | 0.9.0 |
 | 🖥️ **Kind** | Its own interface at `/forms/` (builder, results) and a respondent page at `/forms/f/{workspace}/{form}`, with Ferrum's records screens for the rest |
 | ➕ **What it adds** | 6 entities in one package (Form, Form Question, Form Field Map, Form Notify User, Form Response, Forms Settings), 2 roles, 3 reports, a launcher app, a Create menu entry, an assistant |
 | 🧱 **Depends on** | The platform's `core` package. Nothing else is required |
@@ -255,13 +255,13 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
 | Wide choice of question types | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Conditional logic on questions and pages | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Jump to a page or ending chosen by answer or score | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Piping an earlier answer into later text | ❌ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
+| Jump to a page or ending chosen by answer or score | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Piping an earlier answer into later text | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
 | Hidden fields and signed prefill links | ✅ | 🟡 | ❌ | ✅ | ✅ | ✅ | ✅ |
 | Quizzes with scores and pass marks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 |
 | NPS, rating, Likert, matrix and ranking | ✅ | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | File uploads | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Calculated fields and running totals | ❌ | ❌ | ❌ | ✅ | ✅ | 🟡 | ✅ |
+| Calculated fields and running totals | ✅ | ❌ | ❌ | ✅ | ✅ | 🟡 | ✅ |
 | Payment and signature questions | ❌ | ❌ | ❌ | ✅ | ✅ | 🟡 | ❌ |
 | Public link, no sign-in | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Limit to signed-in people of your organisation | ✅ | ✅ | ✅ | 🟡 | 🟡 | 🟡 | 🟡 |
@@ -270,16 +270,16 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 | Anonymous responses | ✅ | ✅ | ✅ | 🟡 | ✅ | ✅ | ✅ |
 | Spam protection | 🟡 ¹ | 🟡 | 🟡 | ✅ | ✅ | ✅ | ✅ |
 | One question at a time layout | ✅ | ❌ | 🟡 | ✅ | ✅ | 🟡 | ✅ |
-| Save and resume later | 🟡 ² | 🟡 | 🟡 | ✅ | ✅ | ✅ | 🟡 |
-| Respondent edits an answer after sending | ❌ | ✅ | ✅ | 🟡 | ✅ | 🟡 | 🟡 |
+| Save and resume later | ✅ | 🟡 | 🟡 | ✅ | ✅ | ✅ | 🟡 |
+| Respondent edits an answer after sending | ✅ | ✅ | ✅ | 🟡 | ✅ | 🟡 | 🟡 |
 | Theme with fonts, images and custom styles | 🟡 ³ | 🟡 | 🟡 | ✅ | ✅ | ✅ | ✅ |
-| Embed on another website | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Forms in several languages for respondents | ❌ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
+| Embed on another website | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Forms in several languages for respondents | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
 | Template gallery | 🟡 ⁴ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Charts per question, NPS and completion rate | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Cross-tabs and filtering results by an answer | ❌ | ❌ | ❌ | 🟡 | 🟡 | ✅ | ✅ |
+| Cross-tabs and filtering results by an answer | ✅ | ❌ | ❌ | 🟡 | 🟡 | ✅ | ✅ |
 | Export to CSV | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Export to a spreadsheet or Sheets directly | ❌ | ✅ | ✅ | 🟡 | ✅ | ✅ | 🟡 |
+| Export to a spreadsheet or Sheets directly | 🟡 | ✅ | ✅ | 🟡 | ✅ | ✅ | 🟡 |
 | Notify the owner and email a receipt | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Answers create records in your business apps | ✅ | ❌ | 🟡 | 🟡 | 🟡 | 🟡 | 🟡 |
 | Enter a response by hand or by an AI agent | ✅ | ❌ | ❌ | ❌ | 🟡 | ❌ | 🟡 |
@@ -321,6 +321,7 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 
 ### ✅ Recently shipped
 
+- [x] **0.9.0**: Calculated answers, forward jumps, endings and piping; drafts kept on the server and a link to finish; respondents change a response by its link; forms in several languages; filters, cross-tabs and spreadsheets with an anonymity minimum; surveys other apps send, with invitations and the answered event.
 - [x] **0.8.1**: Answers and a link's unsigned values never set a link, an owner, a read-only or a grouped field of the record a form makes.
 - [x] **0.8.0**: Form templates are records anyone building forms may list and use; four ship with every workspace.
 - [x] **0.7.0**: A form wears the workspace's brand, and other sites may show it once allowed.
@@ -346,15 +347,10 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 - [ ] Custom domains and short links for public forms (needs the platform).
 
 **Questions**
-- [ ] Piping an earlier answer into later questions, page text and the confirmation.
 - [ ] A signature question, reusing Sign's pad.
-- [ ] Calculated answers, totals and score bands on any form.
 - [ ] More kinds: address, website, slider, yes and no, picture choice and a consent block.
-- [ ] Jump to a page or an ending, with several endings chosen by answer or score band.
 
 **Responses**
-- [ ] Save and resume by link or email, with partial responses kept on the server.
-- [ ] Respondents who can edit an answer after sending.
 - [ ] A real captcha through the plug-in point.
 
 **Records**
@@ -364,12 +360,9 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 ### 🔭 Later
 
 - [ ] Payments through the Commerce payment connector.
-- [ ] Questions in several languages with the respondent's language chosen by the browser.
 - [ ] Randomised options and question order, and quotas by answer.
-- [ ] Invitations sent to a list with personal links and reminders to non-responders.
 - [ ] A retention schedule for responses and consent text.
 - [ ] Notifications routed by answer and richer autoresponses with the answers or a PDF copy.
-- [ ] Cross-tabs, segmenting results by an answer, drop-off per question, and device and source splits.
 - [ ] Results in Studio and direct export to XLSX or Sheets.
 - [ ] Theme with fonts, cover images, button styles and a workspace brand kit.
 - [ ] A larger gallery of templates.
@@ -450,7 +443,7 @@ CHANGELOG.md          what changed in each version
 
 ## 📜 Changelog
 
-Every release is described in [CHANGELOG.md](CHANGELOG.md). The latest is **0.8.1**.
+Every release is described in [CHANGELOG.md](CHANGELOG.md). The latest is **0.9.0**.
 
 ## 🤝 Contributing
 
