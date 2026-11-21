@@ -344,13 +344,13 @@ pub async fn announce(tx: &mut Tx, tenant: Uuid, form: &FormView, invite: &Invit
 
 // ───────────────────────────── cancel ─────────────────────────────
 
-/// The `cancel` action of an invitation.
+/// The `withdraw` action (not `cancel`: the platform keeps that name for the record operation) of an invitation.
 pub struct InvitationHook;
 
 #[async_trait]
 impl DocHook for InvitationHook {
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
-        if name != "cancel" {
+        if name != "withdraw" {
             return Ok(None);
         }
         let id = ferrum_domain::util::id(doc, "id").ok_or_else(|| Error::internal("invitation without id"))?;

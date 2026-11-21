@@ -1288,12 +1288,12 @@ async fn surveys_as_operations(t: &T) {
     let ravi_link = other_person["link"].as_str().unwrap().to_string();
     let ravi_token = ravi_link.split("?i=").nth(1).unwrap().to_string();
     assert!(t.call(None, "GET", &format!("/f/after-your-visit?i={ravi_token}"), None).await.is_ok());
-    t.action(&t.owner, "FormInvitation", ravi, "cancel", json!({})).await;
+    t.action(&t.owner, "FormInvitation", ravi, "withdraw", json!({})).await;
     assert!(
         matches!(t.call(None, "GET", &format!("/f/after-your-visit?i={ravi_token}"), None).await, Err(Error::NotFound(_))),
         "a cancelled invitation's link is refused"
     );
-    assert!(t.k.run_action(&t.owner, "FormInvitation", uid(&inv), "cancel", json!({})).await.is_err(), "an answered one is not cancelled");
+    assert!(t.k.run_action(&t.owner, "FormInvitation", uid(&inv), "withdraw", json!({})).await.is_err(), "an answered one is not cancelled");
     // A late one: its time passed, so the link is refused and upkeep marks it.
     let late = t.k.invoke(&t.owner, ask(params("visit:4", "late@example.test"), "s-8")).await.expect("late").result;
     let late_id: Uuid = late["invitation"].as_str().unwrap().parse().unwrap();

@@ -433,7 +433,7 @@
   unique: [[form, event_key, recipient_key]]
   indexes: [[status, send_at], [subject_entity, subject_id], [form, recipient_key]]
   actions:
-    - name: cancel
+    - name: withdraw
       label: Cancel
       permission: write
       condition: "doc.status == 'Scheduled' || doc.status == 'Sent'"

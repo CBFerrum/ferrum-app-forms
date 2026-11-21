@@ -35,7 +35,7 @@ export function InvitationsRoute() {
   const rows = q.data?.pages.flatMap((p) => p.rows) ?? [];
   const cancel = async (inv: Inv) => {
     try {
-      await api.post(docPath("FormInvitation", inv.id, "actions", "cancel"), {});
+      await api.post(docPath("FormInvitation", inv.id, "actions", "withdraw"), {});
       await qc.invalidateQueries({ queryKey: ["forms", "invitations", id] });
     } catch (e) {
       toast(errorMessage(e), "error");
