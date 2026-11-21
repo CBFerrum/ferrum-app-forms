@@ -1440,13 +1440,9 @@ async fn anonymous_invitation_responses_carry_no_person(t: &T) {
         async move { t.text("select reminders_sent::text from e_form_invitation where tenant_id = $1 and id = $2", id).await }
     };
     assert_eq!((reminded(mailed[0]).await, reminded(mailed[1]).await, reminded(asha_id).await), ("1".to_string(), "1".to_string(), "0".to_string()));
-    // The groups can be asked for in results (and a small one is not shown).
+    // The groups can be asked for in results, but one response is a group too small to show: nothing of it comes back.
     let sum = t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary?rows=department&columns=mood"), None).await.unwrap().1;
-    assert_eq!(
-        (sum["crosstab"]["rows"].clone(), sum["crosstab"]["cells"].clone(), sum["crosstab"]["row_totals"].clone()),
-        (json!(["Ops"]), json!([[null]]), json!([null])),
-        "{sum}"
-    );
+    assert_eq!((sum["suppressed"].clone(), sum["crosstab"].clone(), sum["responses"].clone()), (json!(true), Value::Null, Value::Null), "{sum}");
 }
 
 /// A group of one never shows: not on a response, in the list, an export, the plain results, an event, nor as a count under
