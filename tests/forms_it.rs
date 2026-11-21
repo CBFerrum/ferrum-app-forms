@@ -916,13 +916,13 @@ async fn drafts_and_edits(t: &T) {
             None,
             "PUT",
             &format!("/f/long-survey/edit/{edit}"),
-            Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 8, "why": "better"}})),
+            Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 5, "why": "better"}})),
         )
         .await
         .unwrap();
     assert_eq!(changed["revision"], json!(1));
     let resp = t.response(&sent).await;
-    assert_eq!((resp["answers"]["mood"].clone(), resp["revision"].clone()), (json!(8), json!(1)));
+    assert_eq!((resp["answers"]["mood"].clone(), resp["revision"].clone()), (json!(5), json!(1)));
     assert_eq!(resp["revisions"][0]["answers"]["mood"], json!(4), "the replaced answers are kept");
     let stale =
         t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 1}}))).await;
@@ -1332,7 +1332,7 @@ async fn anonymous_invitation_responses_carry_no_person(t: &T) {
         Invocation::new(
             "forms.form.send_survey",
             json!({"id": fid.to_string(), "params": {"event_key": "cycle-1", "recipient_email": email, "delivery": "Link",
-            "attributes": {"department": "Ops"}}}),
+            "attributes": "{\"department\": \"Ops\"}"}}),
         )
         .key(key)
     };
@@ -1345,7 +1345,7 @@ async fn anonymous_invitation_responses_carry_no_person(t: &T) {
             &t.owner,
             Invocation::new(
                 "forms.form.send_survey",
-                json!({"id": fid.to_string(), "params": {"event_key": "c", "recipient_email": "x@example.test", "prefill": {"mood": 3}}}),
+                json!({"id": fid.to_string(), "params": {"event_key": "c", "recipient_email": "x@example.test", "prefill": "{\"mood\": 3}"}}),
             )
             .key("a-3"),
         )
@@ -1357,7 +1357,7 @@ async fn anonymous_invitation_responses_carry_no_person(t: &T) {
             &t.owner,
             Invocation::new(
                 "forms.form.send_survey",
-                json!({"id": fid.to_string(), "params": {"event_key": "c", "recipient_email": "x@example.test", "attributes": {"salary": "9"}}}),
+                json!({"id": fid.to_string(), "params": {"event_key": "c", "recipient_email": "x@example.test", "attributes": "{\"salary\": \"9\"}"}}),
             )
             .key("a-4"),
         )
@@ -1453,7 +1453,7 @@ async fn anonymous_groups_never_show_for_a_group_of_one(t: &T) {
                     Invocation::new(
                         "forms.form.send_survey",
                         json!({"id": fid.to_string(), "params": {"event_key": "pulse", "recipient_email": format!("p{n}@example.test"),
-                    "delivery": "Link", "attributes": {"department": department}}}),
+                    "delivery": "Link", "attributes": json!({"department": department}).to_string()}}),
                     )
                     .key(format!("g-{n}")),
                 )
