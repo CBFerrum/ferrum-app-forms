@@ -431,7 +431,7 @@
     - {name: prefill, type: json, read_only: true, hidden: true}
     - {name: reminders_sent, type: int, read_only: true, hidden: true}
   unique: [[form, event_key, recipient_key]]
-  indexes: [[status, send_at], [subject_entity, subject_id], [form, recipient_key, created_at]]
+  indexes: [[status, send_at], [subject_entity, subject_id], [form, recipient_key]]
   actions:
     - name: cancel
       label: Cancel

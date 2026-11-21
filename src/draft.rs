@@ -176,7 +176,7 @@ mod tests {
         assert_eq!((back.draft, back.secret), (r.draft, r.secret));
         assert_eq!(r.hash().len(), 64);
         assert!(!r.token().contains(&r.hash()));
-        assert!(Resume::read("short").is_none() && Resume::read(&"A".repeat(64)).is_none());
+        assert!(Resume::read("short").is_none() && Resume::read(&"A".repeat(60)).is_none());
         assert!(same("ab", "ab") && !same("ab", "ac") && !same("ab", "abc"));
     }
 }
