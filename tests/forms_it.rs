@@ -1337,7 +1337,7 @@ async fn anonymous_invitation_responses_carry_no_person(t: &T) {
         .key(key)
     };
     let asha = t.k.invoke(&t.owner, ask("asha@example.test", "a-1")).await.expect("asha").result;
-    let ravi = t.k.invoke(&t.owner, ask("ravi@example.test", "a-2")).await.expect("ravi").result;
+    t.k.invoke(&t.owner, ask("ravi@example.test", "a-2")).await.expect("ravi");
     let asha_id: Uuid = asha["invitation"].as_str().unwrap().parse().unwrap();
     let token = asha["link"].as_str().unwrap().split("?i=").nth(1).unwrap().to_string();
     let e =
