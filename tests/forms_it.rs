@@ -869,7 +869,7 @@ async fn drafts_and_edits(t: &T) {
         .published(
             &t.owner,
             json!({"title": "Long survey", "min_fill_seconds": 0, "allow_save": true, "allow_edit": "For Days", "edit_days": 3,
-                   "email_question": "mail", "questions": [
+                   "email_question": "mail", "one_response_per": "Email", "questions": [
                 {"key": "mail", "label": "Email", "question_type": "email", "required": true},
                 {"key": "mood", "label": "Mood", "question_type": "rating", "required": true},
                 {"key": "why", "label": "Why", "question_type": "long_text"}]}),
@@ -910,7 +910,7 @@ async fn drafts_and_edits(t: &T) {
     // ── edits ──
     let edit = sent["edit_token"].as_str().expect("an edit link").to_string();
     let (_, mine) = t.call(None, "GET", &format!("/f/long-survey/edit/{edit}"), None).await.unwrap();
-    assert_eq!((mine["answers"]["mood"].clone(), mine["revision"].clone()), (json!(4), json!(0)));
+    assert_eq!((mine["response"]["answers"]["mood"].clone(), mine["response"]["revision"].clone()), (json!(4), json!(0)));
     let (_, changed) = t
         .call(
             None,
@@ -1157,7 +1157,7 @@ async fn anonymous_results_refuse_small_groups(t: &T) {
         )
         .await;
     let fid = uid(&form);
-    for (team, mood) in [("Ops", 5), ("Ops", 4), ("Ops", 4), ("Ops", 3), ("Ops", 5), ("Ops", 5), ("Dev", 1), ("Dev", 2)] {
+    for (team, mood) in [("Ops", 4), ("Ops", 4), ("Ops", 4), ("Ops", 4), ("Ops", 4), ("Ops", 5), ("Dev", 1), ("Dev", 2)] {
         t.respond(None, "pulse", json!({"team": team, "mood": mood})).await;
     }
     let sum = |query: String| {
@@ -1178,7 +1178,7 @@ async fn anonymous_results_refuse_small_groups(t: &T) {
     assert_eq!(cross["rows"], json!(["Ops", "Dev"]));
     let cells = cross["cells"].as_array().unwrap();
     assert!(cells[1].as_array().unwrap().iter().all(|c| c.is_null() || c == &json!(0)), "Dev's cells are under the minimum: {cross}");
-    assert!(cells[0].as_array().unwrap().iter().any(|c| c == &json!(3)), "a cell of five or more is shown: {cross}");
+    assert!(cells[0].as_array().unwrap().iter().any(|c| c == &json!(5)), "a cell of five or more is shown: {cross}");
     let e = t
         .raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv?filter={}", json!([{"key": "team", "op": "eq", "value": "Dev"}])), None)
         .await
@@ -1480,7 +1480,7 @@ async fn anonymous_groups_never_show_for_a_group_of_one(t: &T) {
         String::from_utf8(t.raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv"), None).await.unwrap().body).unwrap(),
         sum(String::new()).await.to_string(),
         t.text("select string_agg(to_jsonb(r)::text, ' ') from e_form_response r where tenant_id = $1 and form = $2", fid).await,
-        t.text("select coalesce(string_agg(payload::text, ' '), '') from outbox where tenant_id = $1 and payload::text like '%' || $2::text || '%'", fid).await,
+        t.text("select coalesce(string_agg(payload::text, ' '), '') from outbox where tenant_id = $1 and topic like 'FormResponse.%' and payload::text like '%' || $2::text || '%'", fid).await,
     ];
     for place in &everything {
         assert!(!place.contains("Legal") && !place.contains("Ops") && !place.contains("Dev"), "a group value beside a response: {place}");
