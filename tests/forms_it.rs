@@ -1222,7 +1222,7 @@ async fn surveys_as_operations(t: &T) {
         (json!("Already"), first["invitation"].clone(), json!(link)),
         "one per event and person"
     );
-    let repeated = t.k.invoke(&t.owner, ask(params("visit:1", "asha@example.test"), "s-1")).await.expect("repeated");
+    let repeated = t.k.invoke(&t.owner, ask(params("visit:1", "Asha@Example.test"), "s-1")).await.expect("repeated");
     assert!(repeated.repeated, "a repeat under the caller's key");
     let cooling = t.k.invoke(&t.owner, ask(params("visit:2", "asha@example.test"), "s-3")).await.expect("cooling").result;
     assert_eq!(cooling["status"], json!("Cooling"), "asked lately, whatever the event: {cooling}");
