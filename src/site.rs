@@ -378,10 +378,11 @@ async fn edit(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str, raw_token: &
         return Err(gone());
     }
     let rid = token::checked_edit(k, sys.tenant, raw_token).await?.ok_or_else(gone)?;
-    let resp = revise::open(k, sys, &form, rid).await?;
     if req.method != "PUT" {
+        let resp = revise::open(k, sys, &form, rid).await?;
         return Ok(json!({"form": form.public(), "response": revise::view(&resp)}));
     }
+    // A change is checked once, under the response's row lock, in `revise`: its form, its window, its revision.
     let b = body(req, MAX_JSON)?;
     let raw = match b.get("answers") {
         Some(Value::Object(m)) => m.clone(),

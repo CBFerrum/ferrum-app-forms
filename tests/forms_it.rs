@@ -40,6 +40,14 @@ fn fields(e: &Error) -> Vec<String> {
     }
 }
 
+/// A link of Forms' own layout (60 bytes) whose MAC is wrong: it parses, so only the signature check refuses it.
+fn forged(link: &str) -> String {
+    let mut raw = B64URL_ENGINE.decode(link).unwrap();
+    assert_eq!(raw.len(), 60);
+    *raw.last_mut().unwrap() ^= 1;
+    B64URL_ENGINE.encode(raw)
+}
+
 /// The server's mailer: what the Mail app hands over when no account is set up.
 #[derive(Default)]
 struct TestMailer(Mutex<Vec<(String, String, String)>>);
@@ -911,6 +919,11 @@ async fn drafts_and_edits(t: &T) {
     let edit = sent["edit_token"].as_str().expect("an edit link").to_string();
     let (_, mine) = t.call(None, "GET", &format!("/f/long-survey/edit/{edit}"), None).await.unwrap();
     assert_eq!((mine["response"]["answers"]["mood"].clone(), mine["response"]["revision"].clone()), (json!(4), json!(0)));
+    let bad = forged(&edit);
+    assert!(matches!(t.call(None, "GET", &format!("/f/long-survey/edit/{bad}"), None).await, Err(Error::NotFound(_))), "a wrong signature opens nothing");
+    let bad_put =
+        t.call(None, "PUT", &format!("/f/long-survey/edit/{bad}"), Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 1}}))).await;
+    assert!(matches!(bad_put, Err(Error::NotFound(_))), "a wrong signature changes nothing: {bad_put:?}");
     let (_, changed) = t
         .call(
             None,
@@ -950,6 +963,9 @@ async fn drafts_and_edits(t: &T) {
     let late =
         t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 2, "answers": {"mail": "asha@example.test", "mood": 5}}))).await;
     assert!(matches!(late, Err(Error::Forbidden(_))), "{late:?}");
+    let late_view = t.call(None, "GET", &format!("/f/long-survey/edit/{edit}"), None).await;
+    assert!(matches!(late_view, Err(Error::Forbidden(_))), "past the window the response is not shown either: {late_view:?}");
+    assert_eq!(t.get("FormResponse", uid(&resp)).await["revision"], json!(2), "the late change stored nothing");
     // Rate: an address saves at most Forms Settings' drafts an hour.
     let settings = t.list(&t.admin, "FormsSettings", json!({})).await;
     t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"drafts_per_hour": 2})), None).await.unwrap();
@@ -1288,6 +1304,10 @@ async fn surveys_as_operations(t: &T) {
     let ravi_link = other_person["link"].as_str().unwrap().to_string();
     let ravi_token = ravi_link.split("?i=").nth(1).unwrap().to_string();
     assert!(t.call(None, "GET", &format!("/f/after-your-visit?i={ravi_token}"), None).await.is_ok());
+    assert!(
+        matches!(t.call(None, "GET", &format!("/f/after-your-visit?i={}", forged(&ravi_token)), None).await, Err(Error::NotFound(_))),
+        "a link of the right layout with a wrong signature opens nothing"
+    );
     t.action(&t.owner, "FormInvitation", ravi, "withdraw", json!({})).await;
     assert!(
         matches!(t.call(None, "GET", &format!("/f/after-your-visit?i={ravi_token}"), None).await, Err(Error::NotFound(_))),
@@ -1351,7 +1371,8 @@ async fn anonymous_invitation_responses_carry_no_person(t: &T) {
         )
         .await
         .unwrap_err();
-    assert!(matches!(e, Error::Validation(_)) || e.to_string().contains("prefill"), "an anonymous survey takes no prefilled answers: {e:?}");
+    assert_eq!(fields(&e), ["prefill"], "{e:?}");
+    assert!(format!("{e:?}").contains("an anonymous survey takes no prefilled answers"), "refused because the survey is anonymous: {e:?}");
     let e =
         t.k.invoke(
             &t.owner,
