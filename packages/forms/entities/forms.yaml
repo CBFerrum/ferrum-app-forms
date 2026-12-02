@@ -431,9 +431,9 @@
   agent:
     money: false
     decides: false
-    # Waits Scheduled for upkeep to mail it. Forms mails in the one transaction that moves it to Sent, so Sent stands for
-    # "sending": nothing is claimed in between.
-    sends: {field: status, waiting: [Scheduled], sending: [Sent], done: [Answered, Expired], ended: [Cancelled]}
+    # Waits Scheduled for upkeep to mail it. Forms mails in the one transaction that moves it to Sent, so Sending is a state
+    # only inside that transaction (kept to satisfy the rule that the four lists are not empty).
+    sends: {field: status, waiting: [Scheduled], sending: [Sending], done: [Sent, Answered, Expired], ended: [Cancelled]}
     external: [create]
   fields:
     - {name: form, type: link, to: Form, required: true, read_only: true, on_delete: cascade, in_list: true, in_filter: true}
@@ -448,7 +448,7 @@
     - {name: subject_entity, type: data, read_only: true, max_length: 63, in_filter: true}
     - {name: subject_id, type: data, read_only: true, max_length: 36}
     - {name: delivery, type: select, options: [Email, Link], default: Email, read_only: true}
-    - {name: status, type: select, options: [Scheduled, Sent, Answered, Cancelled, Expired], read_only: true, in_list: true, in_filter: true,
+    - {name: status, type: select, options: [Scheduled, Sending, Sent, Answered, Cancelled, Expired], read_only: true, in_list: true, in_filter: true,
        description: "An anonymous survey's invitations never show Answered"}
     - {name: send_at, type: datetime, read_only: true}
     - {name: sent_at, type: datetime, read_only: true}

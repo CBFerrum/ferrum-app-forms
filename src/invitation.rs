@@ -280,7 +280,9 @@ pub async fn send(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form: &FormView, p: &Value
         ("subject_entity", json!(subject_entity)),
         ("subject_id", json!(subject_id)),
         ("delivery", json!(delivery)),
-        ("status", json!(status)),
+        // Made to go out now, it is Sending until its mail is queued below (the platform's rule for what sends: a state
+        // between waiting and done, though nothing outside the transaction ever sees it).
+        ("status", json!(if status == "Sent" { "Sending" } else { status })),
         ("send_at", json!(due.map(answers::instant_value))),
         ("sent_at", json!((due.is_none()).then(|| answers::instant_value(now)))),
         ("expires_at", json!(answers::instant_value(starts + Duration::days(days)))),
@@ -294,6 +296,11 @@ pub async fn send(k: &Kernel, ctx: &Ctx, tx: &mut Tx, form: &FormView, p: &Value
     if status == "Sent" && delivery == "Email" {
         let to = recipient(user, email.as_deref(), language.as_deref());
         mail(k, &sys, tx, form, "forms.survey_invitation", to, link(id), starts + Duration::days(days)).await?;
+    }
+    if status == "Sent" {
+        let mut v = Doc::new();
+        v.insert("status".into(), json!("Sent"));
+        k.set_values_tx(&sys, tx, "FormInvitation", id, v).await?;
     }
     Ok(Answer { invitation: Some(id), status, link: (delivery == "Link" && status == "Sent").then(|| link(id)) }.json())
 }
@@ -393,8 +400,9 @@ pub async fn send_scheduled(k: &Kernel, sys: &Ctx) -> Result<u64> {
         let doc = k.get_tx(sys, &mut tx, "FormInvitation", id, false).await?;
         let Some(form_id) = ferrum_domain::util::id(&doc, "form") else { continue };
         let form = FormView::from_doc(k.get_tx(sys, &mut tx, "Form", form_id, false).await?, answers::zone(&sys.schema.timezone))?;
+        // Sending while its mail is queued, Sent when it is (one transaction: nothing outside sees Sending).
         let mut v = Doc::new();
-        v.insert("status".into(), json!("Sent"));
+        v.insert("status".into(), json!("Sending"));
         v.insert("sent_at".into(), json!(answers::instant_value(Utc::now())));
         k.set_values_tx(sys, &mut tx, "FormInvitation", id, v).await?;
         if s(&doc, "delivery") == Some("Email") && form.status == "Published" {
@@ -405,6 +413,9 @@ pub async fn send_scheduled(k: &Kernel, sys: &Ctx) -> Result<u64> {
             let to = recipient(user, s(&doc, "recipient_email"), s(&doc, "language"));
             mail(k, sys, &mut tx, &form, "forms.survey_invitation", to, link, expires).await?;
         }
+        let mut v = Doc::new();
+        v.insert("status".into(), json!("Sent"));
+        k.set_values_tx(sys, &mut tx, "FormInvitation", id, v).await?;
         sent += 1;
     }
     tx.commit().await?;
