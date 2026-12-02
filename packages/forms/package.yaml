@@ -17,6 +17,8 @@ personal_data:
   - {entity: FormResponse, match: respondent_email, erase: [respondent_email, respondent_name, respondent_user, answers, hidden, quiz_detail, ip_hash, revisions]}
   - {entity: FormDraft, match: email, erase: [email, respondent_user, answers, hidden]}
   - {entity: FormInvitation, match: recipient_email, erase: [recipient_email, recipient_name, recipient_user, prefill, attributes]}
+# The tables Forms' SQL makes: bookkeeping that holds no money (claims, views, rates, groups).
+plain_tables: [forms_claim, forms_view, forms_autoresponse, forms_rate, forms_group]
 roles:
   - name: Forms Manager
     description: Every form and every response, form ownership and the Forms settings.

@@ -73,6 +73,10 @@
   search_fields: [slug]
   owner_fields: [owner]
   description: "A form, survey or quiz: its questions with validations and conditional logic, who may respond and when, what happens with each response (notifications, autoresponse, a record created from the answers) and its look. Publish it to accept responses."
+  agent:
+    money: false
+    decides: [owner, access, anonymous]   # who may read the responses, who may open the form, whether it names its people
+    sends: false
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: kind, type: select, options: [Form, Survey, Quiz], default: Form, required: true, in_list: true, in_filter: true}
@@ -142,6 +146,7 @@
         effect: transactional_action
         returns: {type: object, properties: {status: {type: string}, slug: {type: string}}}
         completion: "The form is Published and its link takes responses"
+        agent: {money: false, destructive: false, decides: true}
         compensate_with: close
     - name: close
       label: Close
@@ -151,6 +156,7 @@
         effect: transactional_action
         returns: {type: object, properties: {status: {type: string}, slug: {type: string}}}
         completion: "The form is Closed and its link refuses responses"
+        agent: {money: false, destructive: false, decides: false}
         compensate_with: publish
     - name: duplicate
       label: Duplicate
@@ -159,6 +165,7 @@
         effect: transactional_action
         returns: {type: object, properties: {entity: {type: string, const: Form}, id: {type: string, format: uuid, x-ferrum-link: Form}, slug: {type: string}}}
         completion: "A Draft copy of the form, owned by whoever made it, exists"
+        agent: {money: false, destructive: false, decides: false}
     - name: record_response
       label: Enter a Response
       permission: write
@@ -171,6 +178,7 @@
         effect: transactional_action
         returns: {type: object, properties: {entity: {type: string, const: FormResponse}, id: {type: string, format: uuid, x-ferrum-link: FormResponse}, number: {type: ["string", "null"]}}}
         completion: "The response is stored, checked as one from the form's link would be; the record it creates and the notices follow after the commit"
+        agent: {money: false, destructive: false, decides: false}
     - name: allow_embedding
       label: Allow Embedding
       permission: write
@@ -181,6 +189,7 @@
         effect: transactional_action
         returns: {type: object, properties: {page: {type: string}, origins: {type: array, items: {type: string}}}}
         completion: "The workspace's Embedding for this form's page names exactly these sites; its next answer lets them show it in a frame"
+        agent: {money: false, destructive: false, decides: true}
     - name: send_survey
       label: Send a Survey
       permission: write
@@ -202,6 +211,7 @@
         effect: transactional_action
         returns: {type: object, properties: {invitation: {type: ["string", "null"], format: uuid, x-ferrum-link: FormInvitation}, status: {type: string, enum: [Scheduled, Sent, Already, Cooling]}, link: {type: ["string", "null"]}}}
         completion: "The invitation exists and its mail is queued (or it waits for its time), or its link is returned; a second call for the same event and person answers Already, and a person asked lately is not asked again within the form's cooldown"
+        agent: {money: false, destructive: false, decides: false}
     - name: results
       label: Results
       permission: read
@@ -231,6 +241,7 @@
         effect: transactional_action
         returns: {type: object, properties: {file: {type: string}, rows: {type: integer}, truncated: {type: boolean}}}
         completion: "The file is stored on the form and its address returned; the caller needs the right to export responses"
+        agent: {money: false, destructive: false, decides: false}
     - name: prefill_link
       label: Make a Prefilled Link
       permission: write
@@ -266,6 +277,7 @@
   search_fields: [respondent_email, respondent_name]
   owner_fields: [form_owner]
   description: "One response to a form, validated against the form when it was sent. Created only by respondents (the form's links), by the Enter a Response action and by nobody else; answers never change."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: form, type: link, to: Form, required: true, read_only: true, in_list: true, in_filter: true}
     - {name: form_title, type: data, read_only: true, max_length: 200}
@@ -312,6 +324,7 @@
         effect: transactional_action
         returns: {type: object, properties: {status: {type: string}}}
         completion: "The response is Reviewed"
+        agent: {money: false, destructive: false, decides: false}
     - name: mark_spam
       label: Mark as Spam
       permission: write
@@ -320,6 +333,7 @@
         effect: transactional_action
         returns: {type: object, properties: {status: {type: string}}}
         completion: "The response is Spam and the one-response claims it held are released"
+        agent: {money: false, destructive: false, decides: false}
         compensate_with: not_spam
     - name: not_spam
       label: Not Spam
@@ -330,6 +344,7 @@
         unknown_outcome: manual
         returns: {type: object, properties: {status: {type: string}}}
         completion: "The response is New; the record it missed is made and its notices and mail are queued in the same transaction"
+        agent: {money: false, destructive: false, decides: false}
         compensate_with: mark_spam
     - name: create_record
       label: Create Record
@@ -339,6 +354,7 @@
         effect: transactional_action
         returns: {type: object, properties: {entity: {type: string}, id: {type: string, format: uuid}}}
         completion: "The record exists and the response names it"
+        agent: {money: false, destructive: false, decides: false}
   form:
     - {label: Response, fields: [form, status, source, submitted_at, completion_seconds, respondent_email, respondent_name]}
     - {label: Answers, fields: [answers, hidden]}
@@ -354,6 +370,7 @@
   icon: layout-template
   title_field: template_name
   description: "A starting point for a new form: its questions and a few settings. Use a Template makes a Draft form from it, owned by whoever makes it; changing the template later changes no form made from it."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: template_name, type: data, required: true, unique: true, max_length: 200, in_list: true}
     - {name: kind, type: select, options: [Form, Survey, Quiz], default: Form, required: true, in_list: true, in_filter: true}
@@ -377,6 +394,7 @@
         effect: transactional_action
         returns: {type: object, properties: {entity: {type: string, const: Form}, id: {type: string, format: uuid, x-ferrum-link: Form}, slug: {type: string}}}
         completion: "A Draft form with the template's questions exists, owned by the caller"
+        agent: {money: false, destructive: false, decides: false}
   list: {columns: [template_name, kind, description], sort: template_name asc}
 
 - name: FormDraft
@@ -387,6 +405,7 @@
   icon: file-pen
   title_field: form
   description: "A respondent's unfinished answers, kept so they can come back by their link and finish. Not a response: never counted, never followed up. Deleted when they send, and after Forms Settings' draft days."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: form, type: link, to: Form, required: true, read_only: true, on_delete: cascade, in_list: true, in_filter: true}
     - {name: token_hash, type: data, unique: true, read_only: true, hidden: true, max_length: 64, description: "SHA-256 of the link's secret; the secret itself is kept nowhere"}
@@ -409,6 +428,13 @@
   title_field: form_title
   owner_fields: [form_owner]
   description: "One person asked to answer a survey about one event. Made by the Send a Survey operation, one per form, event and person; its link is signed. On an anonymous survey it is never changed when answered."
+  agent:
+    money: false
+    decides: false
+    # Waits Scheduled for upkeep to mail it. Forms mails in the one transaction that moves it to Sent, so Sent stands for
+    # "sending": nothing is claimed in between.
+    sends: {field: status, waiting: [Scheduled], sending: [Sent], done: [Answered, Expired], ended: [Cancelled]}
+    external: [create]
   fields:
     - {name: form, type: link, to: Form, required: true, read_only: true, on_delete: cascade, in_list: true, in_filter: true}
     - {name: form_title, type: data, read_only: true, max_length: 200}
@@ -441,12 +467,14 @@
         effect: transactional_action
         returns: {type: object, properties: {status: {type: string}}}
         completion: "The invitation's link no longer opens the form and it is never reminded"
+        agent: {money: false, destructive: true, decides: false}
   list: {columns: [form, event_key, recipient_email, status, expires_at], sort: created_at desc}
 
 - name: FormsSettings
   label: Forms Settings
   kind: settings
   module: forms
+  agent: {money: false, decides: [anonymous_min_group], sends: false}   # lowering the minimum weakens what an anonymous form protects
   fields:
     - {name: spam_retention_days, type: int, default: 30, min: 1, max: 3650, description: Responses marked as spam are deleted after this many days}
     - {name: responses_per_hour, type: int, default: 30, min: 0, max: 100000, description: "Public responses one network address may send to one form in an hour (0 = no limit)"}
