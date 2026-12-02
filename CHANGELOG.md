@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.0
+
+Needs the same platform as 0.8.1. Database change: `FormDraft`, `FormResponseRevision`, `FormInvitation`, `forms_group`, and
+new fields on `Form` (allow_save, allow_edit, edit_days, languages, translations, group_fields, survey_metric,
+metric_question, survey_cooldown_days, invitation_days, invitation_message), `FormResponse` (revision, edited_at, revisions,
+ending, language, invitation, subject_entity, subject_id, metric_score) and Forms Settings; the dependency `rust_xlsxwriter`.
+Interface changed; `ui/dist` rebuilt, Arabic and Hindi words added.
+
+**Form logic.** A calculated question works out totals in exact decimals from earlier answers, a choice's number and a quiz's
+score; page breaks jump forward to a later page or an ending, chosen by answer or score; texts show earlier answers.
+**Coming back.** Respondents may save unfinished answers on the server and finish by a link, and may change a response by
+its link for as long as the form allows; what they replaced is kept. **Languages.** A form offers other languages; what is
+sent stays the form's own option value. **Results.** Filters, cross-tabs, a spreadsheet export, and the Results and Export
+operations; an anonymous form shows no group under its minimum (Forms Settings, 5) and what finds one by subtraction.
+**Surveys.** Another app asks a person for a published form about an event (Send a Survey), once per event and person, and
+hears the score by the `survey_answered` event; an anonymous survey keeps only coarse groups beside no single response.
+Not in this release: the payment and signature questions (they wait for Payments and Sign).
+
 ## 0.8.1
 
 Needs the same platform as 0.8.0. Database change: `FormResponse.signed_hidden`. Interface unchanged.

@@ -7,6 +7,7 @@ use crate::files::{self, FileType};
 use crate::logic::Condition;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use chrono_tz::Tz;
+use ferrum_calc::formula::Formula;
 use ferrum_kernel::FieldError;
 use regex::{Regex, RegexBuilder};
 use rust_decimal::Decimal;
@@ -59,9 +60,13 @@ pub enum Kind {
     File,
     PageBreak,
     Statement,
+    /// Worked out from earlier answers by a formula; never sent by the respondent.
+    Calculated,
+    /// Where the form ends: a title, a message and a page to go to.
+    Ending,
 }
 
-const KINDS: [(Kind, &str); 21] = [
+const KINDS: [(Kind, &str); 23] = [
     (Kind::ShortText, "short_text"),
     (Kind::LongText, "long_text"),
     (Kind::Email, "email"),
@@ -83,7 +88,16 @@ const KINDS: [(Kind, &str); 21] = [
     (Kind::File, "file"),
     (Kind::PageBreak, "page_break"),
     (Kind::Statement, "statement"),
+    (Kind::Calculated, "calculated"),
+    (Kind::Ending, "ending"),
 ];
+
+/// Jump rules one page break may have.
+pub const MAX_JUMPS: usize = 20;
+/// Places a calculated answer keeps by default.
+const DECIMALS_DEFAULT: u32 = 2;
+/// The name a formula gives the quiz's points so far (`[score]`); never a question's key (keys have no `@`).
+pub const SCORE: &str = "@score";
 
 impl Kind {
     pub fn parse(s: &str) -> Option<Kind> {
@@ -94,9 +108,22 @@ impl Kind {
         KINDS.iter().find(|(k, _)| *k == self).map(|(_, n)| *n).unwrap_or("short_text")
     }
 
-    /// Whether respondents answer it (page breaks and statements only structure the form).
+    /// Whether it has an answer kept with the response (page breaks, statements and endings only structure the form).
     pub fn answerable(self) -> bool {
-        !matches!(self, Kind::PageBreak | Kind::Statement)
+        !matches!(self, Kind::PageBreak | Kind::Statement | Kind::Ending)
+    }
+
+    /// Whether the respondent sends its answer (a calculated one is worked out on the server).
+    pub fn sent(self) -> bool {
+        self.answerable() && self != Kind::Calculated
+    }
+
+    /// Whether a formula may read its answer as a number.
+    fn numeric(self) -> bool {
+        matches!(
+            self,
+            Kind::Number | Kind::Decimal | Kind::Rating | Kind::Nps | Kind::Calculated | Kind::Select | Kind::Dropdown | Kind::Likert | Kind::MultiSelect
+        )
     }
 
     /// Single choice among the options.
@@ -136,6 +163,14 @@ pub enum Range {
     Count(usize, usize),
 }
 
+/// A page break's rule: when `when` holds as the page before it is left, go on at `to` (a later page break or ending).
+#[derive(Debug, Clone)]
+pub struct Jump {
+    pub when: Condition,
+    pub source: String,
+    pub to: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Question {
     pub key: String,
@@ -169,10 +204,21 @@ pub struct Question {
     pub points: Decimal,
     /// Normalized correct answer (short text: the accepted answers, lower-case).
     pub correct: Option<Value>,
+    /// calculated: its formula (references are earlier keys, or [`SCORE`]), as written, places kept, shown while answering.
+    pub formula: Option<Formula>,
+    pub formula_source: Option<String>,
+    pub decimals: u32,
+    pub show: bool,
+    /// Choices: a number per option (a price, a weight), in the options' order.
+    pub option_values: Vec<Decimal>,
+    /// page_break: where to go on, read in order as the page before it is left.
+    pub jumps: Vec<Jump>,
+    /// ending: where respondents go after it.
+    pub redirect_url: Option<String>,
 }
 
 impl Question {
-    fn blank(key: String, kind: Kind) -> Question {
+    pub(crate) fn blank(key: String, kind: Kind) -> Question {
         Question {
             key,
             label: String::new(),
@@ -200,7 +246,19 @@ impl Question {
             max_files: 1,
             points: Decimal::ZERO,
             correct: None,
+            formula: None,
+            formula_source: None,
+            decimals: DECIMALS_DEFAULT,
+            show: true,
+            option_values: vec![],
+            jumps: vec![],
+            redirect_url: None,
         }
+    }
+
+    /// The value of a chosen option (`None` for an answer that is no option, or a question without values).
+    pub fn option_value(&self, chosen: &str) -> Option<Decimal> {
+        self.options.iter().position(|o| o == chosen).and_then(|i| self.option_values.get(i).copied())
     }
 
     /// What respondents see: everything needed to render and check an answer, never quiz
@@ -210,7 +268,7 @@ impl Question {
         q.insert("key".into(), json!(self.key));
         q.insert("type".into(), json!(self.kind.name()));
         q.insert("label".into(), json!(self.label));
-        if self.kind.answerable() {
+        if self.kind.sent() {
             q.insert("required".into(), json!(self.required));
         }
         let mut put = |k: &str, v: Value| {
@@ -246,7 +304,19 @@ impl Question {
                 put("min", json!(self.min_raw));
                 put("max", json!(self.max_raw));
             }
+            Kind::Calculated => {
+                put("formula", json!(self.formula_source));
+                put("decimals", json!(self.decimals));
+                put("show_to_respondent", json!(self.show));
+            }
+            Kind::PageBreak if !self.jumps.is_empty() => {
+                put("jump_rules", json!(self.jumps.iter().map(|j| json!({"if": j.source, "to": j.to})).collect::<Vec<_>>()));
+            }
+            Kind::Ending => put("redirect_url", json!(self.redirect_url)),
             _ => {}
+        }
+        if !self.option_values.is_empty() {
+            put("option_values", json!(self.option_values.iter().map(|d| d.normalize().to_string()).collect::<Vec<_>>()));
         }
         put("default", self.default.clone().unwrap_or(Value::Null));
         put("visible_if", json!(self.visible_if_source));
@@ -301,14 +371,34 @@ impl Definition {
             let mut q = Question::blank(key, kind);
             q.label = text(r, "label").to_string();
             q.help_text = Some(text(r, "help_text").to_string()).filter(|s| !s.is_empty());
-            q.required = kind.answerable() && r.get("required").and_then(Value::as_bool).unwrap_or(false);
-            if kind.answerable() && q.label.is_empty() {
+            q.required = kind.sent() && r.get("required").and_then(Value::as_bool).unwrap_or(false);
+            if kind.answerable() && kind != Kind::Ending && q.label.is_empty() {
                 err("label", "is required".into());
             }
             if kind == Kind::Statement && q.label.is_empty() && q.help_text.is_none() {
                 err("label", "write the statement".into());
             }
+            if kind == Kind::Ending && q.label.is_empty() {
+                err("label", "give the ending a title".into());
+            }
             parse_choices(&mut q, r, &mut err);
+            let earlier: Vec<&str> = keys[..i].iter().zip(&kinds[..i]).filter(|(_, k)| k.answerable()).map(|(k, _)| *k).collect();
+            match kind {
+                Kind::Calculated => {
+                    let numbers: Vec<&str> = keys[..i].iter().zip(&kinds[..i]).filter(|(_, k)| k.numeric()).map(|(k, _)| *k).collect();
+                    parse_formula(&mut q, r, &numbers, &mut err);
+                }
+                Kind::PageBreak => parse_jumps(&mut q, r, i, &keys, &kinds, &earlier, &answerable, &mut err),
+                Kind::Ending => match text(r, "redirect_url") {
+                    "" => {}
+                    u if u.contains("{{") => err("redirect_url", "an ending's address takes no answers".into()),
+                    u if (u.starts_with("https://") || u.starts_with("http://")) && !u.chars().any(|c| c.is_whitespace() || c.is_control()) => {
+                        q.redirect_url = Some(u.to_string())
+                    }
+                    _ => err("redirect_url", "use an http or https address".into()),
+                },
+                _ => {}
+            }
             parse_bounds(&mut q, r, tz, &mut err);
             parse_text_rules(&mut q, r, &mut err);
             if kind == Kind::File {
@@ -319,11 +409,9 @@ impl Definition {
                 let mb = r.get("max_file_mb").and_then(Value::as_i64).unwrap_or(FILE_MB_DEFAULT as i64);
                 q.max_file_bytes = (mb.clamp(1, files::MAX_FILE_MB as i64) as usize) << 20;
             }
-            q.allow_prefill = kind.answerable()
-                && !matches!(kind, Kind::File | Kind::Matrix | Kind::Ranking)
-                && r.get("allow_prefill").and_then(Value::as_bool).unwrap_or(false);
+            q.allow_prefill =
+                kind.sent() && !matches!(kind, Kind::File | Kind::Matrix | Kind::Ranking) && r.get("allow_prefill").and_then(Value::as_bool).unwrap_or(false);
             if let Some(src) = Some(text(r, "visible_if")).filter(|s| !s.is_empty()) {
-                let earlier: Vec<&str> = keys[..i].iter().zip(&kinds[..i]).filter(|(_, k)| k.answerable()).map(|(k, _)| *k).collect();
                 match Condition::compile(src, &earlier, &answerable) {
                     Ok(c) => {
                         q.visible_if = Some(c);
@@ -334,7 +422,7 @@ impl Definition {
             }
             match r.get("default_value") {
                 None | Some(Value::Null) => {}
-                Some(_) if !kind.answerable() || kind == Kind::File => err("default_value", "this question cannot have a default".into()),
+                Some(_) if !kind.sent() || kind == Kind::File => err("default_value", "this question cannot have a default".into()),
                 Some(v) => match answers::normalize(&q, v, tz) {
                     Ok(n) => q.default = n.map(|(v, _)| v),
                     Err(m) => err("default_value", m),
@@ -413,6 +501,97 @@ fn parse_choices(q: &mut Question, r: &Map<String, Value>, err: &mut impl FnMut(
         }
     }
     q.allow_other = matches!(kind, Kind::Select | Kind::Dropdown | Kind::MultiSelect) && r.get("allow_other").and_then(Value::as_bool).unwrap_or(false);
+    if matches!(kind, Kind::Select | Kind::Dropdown | Kind::MultiSelect | Kind::Likert) {
+        match text_list(r.get("option_values"), MAX_OPTIONS) {
+            Ok(list) if list.is_empty() => {}
+            Ok(list) if list.len() != q.options.len() => err("option_values", format!("give one number per option ({})", q.options.len())),
+            Ok(list) => match list.iter().map(|v| Decimal::from_str(v).map(|d| d.normalize())).collect::<Result<Vec<_>, _>>() {
+                Ok(values) => q.option_values = values,
+                Err(_) => err("option_values", "each value is a number, such as 12.50".into()),
+            },
+            Err(m) => err("option_values", m),
+        }
+    }
+}
+
+fn parse_formula(q: &mut Question, r: &Map<String, Value>, numbers: &[&str], err: &mut impl FnMut(&str, String)) {
+    let src = text(r, "formula");
+    if src.is_empty() {
+        err("formula", "write the formula, for example [price] * [quantity]".into());
+        return;
+    }
+    let column = |name: &str| -> Result<String, String> {
+        if name == "score" {
+            Ok(SCORE.to_string())
+        } else if numbers.contains(&name) {
+            Ok(name.to_string())
+        } else {
+            Err(format!("[{name}] is not an earlier question with a number, nor [score]"))
+        }
+    };
+    match Formula::parse(src, &column) {
+        Ok(f) => {
+            q.formula = Some(f);
+            q.formula_source = Some(src.to_string());
+        }
+        Err(m) => err("formula", m),
+    }
+    match r.get("decimals") {
+        None | Some(Value::Null) => {}
+        Some(v) => match v.as_u64().filter(|d| *d <= 6) {
+            Some(d) => q.decimals = d as u32,
+            None => err("decimals", "keep 0 to 6 places".into()),
+        },
+    }
+    q.show = r.get("show_to_respondent").and_then(Value::as_bool).unwrap_or(true);
+}
+
+fn parse_jumps(
+    q: &mut Question,
+    r: &Map<String, Value>,
+    i: usize,
+    keys: &[&str],
+    kinds: &[Kind],
+    earlier: &[&str],
+    all: &[&str],
+    err: &mut impl FnMut(&str, String),
+) {
+    let rules = match r.get("jump_rules") {
+        None | Some(Value::Null) => return,
+        Some(Value::String(s)) if s.trim().is_empty() => return,
+        Some(Value::String(s)) => match serde_json::from_str::<Value>(s) {
+            Ok(v) => v,
+            Err(_) => return err("jump_rules", "a list of {\"if\": condition, \"to\": key}".into()),
+        },
+        Some(v) => v.clone(),
+    };
+    let Some(list) = rules.as_array() else { return err("jump_rules", "a list of {\"if\": condition, \"to\": key}".into()) };
+    if list.len() > MAX_JUMPS {
+        return err("jump_rules", format!("at most {MAX_JUMPS} rules on one page"));
+    }
+    for (n, rule) in list.iter().enumerate() {
+        let (Some(when), Some(to)) = (rule.get("if").and_then(Value::as_str), rule.get("to").and_then(Value::as_str)) else {
+            err("jump_rules", format!("rule {}: give \"if\" and \"to\"", n + 1));
+            continue;
+        };
+        let target = keys.iter().zip(kinds).enumerate().find(|(j, (k, kind))| *j > i && **k == to && matches!(kind, Kind::PageBreak | Kind::Ending));
+        if target.is_none() {
+            let elsewhere = keys.iter().position(|k| *k == to).is_some();
+            err(
+                "jump_rules",
+                format!(
+                    "rule {}: {}",
+                    n + 1,
+                    if elsewhere { "jumps only go forward, to a later page or ending" } else { "go to a page break or an ending of this form" }
+                ),
+            );
+            continue;
+        }
+        match Condition::compile(when, earlier, all) {
+            Ok(c) => q.jumps.push(Jump { when: c, source: when.trim().to_string(), to: to.to_string() }),
+            Err(m) => err("jump_rules", format!("rule {}: {m}", n + 1)),
+        }
+    }
 }
 
 fn parse_bounds(q: &mut Question, r: &Map<String, Value>, tz: Tz, err: &mut impl FnMut(&str, String)) {
@@ -674,5 +853,83 @@ mod tests {
             true,
         );
         assert!(has(&e, "correct_answer", 0) && has(&e, "correct_answer", 1) && has(&e, "correct_answer", 2), "{e:?}");
+    }
+
+    #[test]
+    fn formulas_read_only_earlier_answers() {
+        let e = errors_of(
+            json!([
+                {"key": "qty", "label": "Quantity", "question_type": "number"},
+                {"key": "total", "label": "Total", "question_type": "calculated", "formula": "[qty] * [price] + [score]"},
+                {"key": "price", "label": "Price", "question_type": "decimal"},
+                {"key": "name", "label": "Name", "question_type": "short_text"},
+                {"key": "bad", "label": "Bad", "question_type": "calculated", "formula": "[name] + 1"},
+                {"key": "none", "label": "None", "question_type": "calculated"},
+                {"key": "deep", "label": "Deep", "question_type": "calculated", "formula": "[qty] * 2", "decimals": 9}
+            ]),
+            false,
+        );
+        assert!(e.iter().any(|(f, r, m)| f == "formula" && *r == 1 && m.contains("[price]")), "{e:?}");
+        assert!(e.iter().any(|(f, r, m)| f == "formula" && *r == 4 && m.contains("[name]")), "text is no number: {e:?}");
+        assert!(has(&e, "formula", 5) && has(&e, "decimals", 6), "{e:?}");
+        let (def, errors) = Definition::parse(
+            &rows(json!([
+                {"key": "qty", "label": "Quantity", "question_type": "number"},
+                {"key": "size", "label": "Size", "question_type": "select", "options": ["S", "L"], "option_values": ["10", "12.50"]},
+                {"key": "total", "label": "Total", "question_type": "calculated", "formula": "[qty] * [size]", "decimals": 1, "show_to_respondent": false}
+            ])),
+            chrono_tz::UTC,
+            false,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let public = def.questions[2].public();
+        assert_eq!(
+            (public["formula"].clone(), public["decimals"].clone(), public["show_to_respondent"].clone()),
+            (json!("[qty] * [size]"), json!(1), json!(false))
+        );
+        assert!(public.get("required").is_none(), "nobody answers a calculated question");
+        assert_eq!(def.questions[1].public()["option_values"], json!(["10", "12.5"]));
+        assert!(has(
+            &errors_of(json!([{"key": "s", "label": "S", "question_type": "select", "options": ["a", "b"], "option_values": ["1"]}]), false),
+            "option_values",
+            0
+        ));
+    }
+
+    #[test]
+    fn jumps_only_go_forward() {
+        let e = errors_of(
+            json!([
+                {"key": "p1", "label": "One", "question_type": "page_break"},
+                {"key": "age", "label": "Age", "question_type": "number"},
+                {"key": "p2", "label": "Two", "question_type": "page_break", "jump_rules": [
+                    {"if": "answers.age < 18", "to": "minors"}, {"if": "answers.age > 99", "to": "p1"}, {"if": "answers.later == 1", "to": "p3"},
+                    {"if": "true", "to": "nowhere"}, {"to": "p3"}]},
+                {"key": "later", "label": "Later", "question_type": "number"},
+                {"key": "p3", "label": "Three", "question_type": "page_break"},
+                {"key": "minors", "label": "Sorry, adults only", "question_type": "ending", "redirect_url": "https://example.com/{{age}}"},
+                {"key": "x", "label": "", "question_type": "ending", "redirect_url": "javascript:alert(1)"}
+            ]),
+            false,
+        );
+        let jumps: Vec<&String> = e.iter().filter(|(f, r, _)| f == "jump_rules" && *r == 2).map(|(_, _, m)| m).collect();
+        assert_eq!(jumps.len(), 4, "{e:?}");
+        assert!(jumps[0].contains("rule 2") && jumps[0].contains("only go forward"), "{jumps:?}");
+        assert!(jumps[1].contains("rule 3") && jumps[1].contains("not an earlier question"), "{jumps:?}");
+        assert!(jumps[2].contains("rule 4") && jumps[3].contains("rule 5"), "{jumps:?}");
+        assert!(has(&e, "redirect_url", 5) && has(&e, "redirect_url", 6) && has(&e, "label", 6), "{e:?}");
+        let (def, errors) = Definition::parse(
+            &rows(json!([
+                {"key": "age", "label": "Age", "question_type": "number"},
+                {"key": "p2", "label": "Two", "question_type": "page_break", "jump_rules": "[{\"if\": \"answers.age < 18\", \"to\": \"minors\"}]"},
+                {"key": "minors", "label": "Sorry", "question_type": "ending", "help_text": "Come back at {{age}}", "redirect_url": "https://example.com/adults"}
+            ])),
+            chrono_tz::UTC,
+            false,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(def.questions[1].public()["jump_rules"], json!([{"if": "answers.age < 18", "to": "minors"}]));
+        assert_eq!(def.questions[2].public()["redirect_url"], json!("https://example.com/adults"));
+        assert!(def.question("minors").is_none(), "an ending has no answer");
     }
 }

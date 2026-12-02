@@ -30,6 +30,8 @@ hex = "0.4"
 hmac = "0.12"
 rand = "0.9"
 base64 = "0.22"
+# Results as a spreadsheet (the platform's and Drive's own version, so no new crate in the lock file).
+rust_xlsxwriter = "0.102"
 
 [dev-dependencies]
 # The interface is checked as a release the platform takes (ferrum_apps::ui).

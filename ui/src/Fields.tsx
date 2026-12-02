@@ -11,6 +11,8 @@ import { t as tr, isolate } from "@ferrum/client";
 
 export interface FieldProps {
   q: PQuestion;
+  /** calculated: its value as worked out so far (the server works it out again and keeps its own). */
+  computed?: string;
   /** The element id of the question (its wrapper): errors and help hang on it. */
   id: string;
   value: Raw;
@@ -119,7 +121,7 @@ function Single({ q, id, value, error, onChange, onPick }: FieldProps) {
   return (
     <Wrap q={q} id={id} error={error} group>
       <div className={q.type === "likert" ? "fr-choices fr-likert" : "fr-choices"}>
-        {options.map((o) => (
+        {options.map((o, i) => (
           <Choice
             key={o}
             type="radio"
@@ -131,7 +133,7 @@ function Single({ q, id, value, error, onChange, onPick }: FieldProps) {
               onPick?.();
             }}
           >
-            {isolate(o)}
+            {isolate(q.option_labels?.[i] ?? o)}
           </Choice>
         ))}
         {q.allow_other && (
@@ -168,9 +170,9 @@ function Dropdown({ q, id, value, error, onChange, onPick }: FieldProps) {
         }}
       >
         <option value="">{tr("Choose…")}</option>
-        {options.map((o) => (
+        {options.map((o, i) => (
           <option key={o} value={o}>
-            {isolate(o)}
+            {isolate(q.option_labels?.[i] ?? o)}
           </option>
         ))}
         {q.allow_other && <option value="__other__">{tr("Other…")}</option>}
@@ -196,9 +198,9 @@ function Multi({ q, id, value, error, onChange }: FieldProps) {
     <Wrap q={q} id={id} error={error} group>
       <p className="fr-hint">{isolate(hint)}</p>
       <div className="fr-choices">
-        {options.map((o) => (
+        {options.map((o, i) => (
           <Choice key={o} type="checkbox" name={id} checked={picked.includes(o)} onChange={() => emit(picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o], other, otherText)}>
-            {isolate(o)}
+            {isolate(q.option_labels?.[i] ?? o)}
           </Choice>
         ))}
         {q.allow_other && (
@@ -324,12 +326,12 @@ function Grid({ q, id, value, error, onChange }: FieldProps) {
       <div className="fr-grid">
         {(q.rows ?? []).map((row, r) => (
           <fieldset key={row} className="fr-row">
-            <legend>{isolate(row)}</legend>
+            <legend>{isolate(q.row_labels?.[r] ?? row)}</legend>
             <div className="fr-cols">
-              {(q.columns ?? []).map((col) => (
+              {(q.columns ?? []).map((col, c) => (
                 <label key={col} className="fr-col">
                   <input type="radio" name={`${id}-${r}`} checked={answers[row] === col} onChange={() => onChange({ ...answers, [row]: col })} />
-                  <span>{isolate(col)}</span>
+                  <span>{isolate(q.column_labels?.[c] ?? col)}</span>
                 </label>
               ))}
             </div>
@@ -358,7 +360,7 @@ function Ranking({ q, id, value, error, onChange }: FieldProps) {
             <span className="fr-rank-n" aria-hidden="true">
               {i + 1}
             </span>
-            <span className="fr-rank-label">{isolate(o)}</span>
+            <span className="fr-rank-label">{isolate(q.option_labels?.[options.indexOf(o)] ?? o)}</span>
             <button type="button" className="icon-btn" aria-label={tr("Move {o} up", { o })} disabled={i === 0} onClick={() => move(i, -1)}>
               <ArrowUp size={16} aria-hidden="true" />
             </button>
@@ -503,12 +505,31 @@ function Statement({ q }: { q: PQuestion }) {
   );
 }
 
+/** A calculation's running total, read only: worked out from the answers before it. */
+function Calculated({ q, id, computed }: FieldProps) {
+  if (q.show_to_respondent === false) return null;
+  return (
+    <div className="fr-q fr-calculated" id={id}>
+      <p className="fr-label" id={`${id}-label`}>
+        {isolate(q.label)}
+      </p>
+      {q.help_text && <p className="fr-help">{isolate(q.help_text)}</p>}
+      <output className="fr-total" aria-labelledby={`${id}-label`} aria-live="polite">
+        {computed ? isolate(computed) : "–"}
+      </output>
+    </div>
+  );
+}
+
 export function Field(props: FieldProps) {
   switch (props.q.type) {
     case "statement":
       return <Statement q={props.q} />;
     case "page_break":
+    case "ending":
       return null;
+    case "calculated":
+      return <Calculated {...props} />;
     case "select":
     case "likert":
       return <Single {...props} />;

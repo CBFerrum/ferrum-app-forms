@@ -13,19 +13,27 @@
 
 mod analytics;
 mod answers;
+mod draft;
 mod files;
+mod filter;
 mod form;
 pub mod guard;
+mod invitation;
 mod keys;
+mod lang;
 mod logic;
 mod mapping;
 mod model;
+mod pipe;
 mod reports;
 mod response;
+mod revise;
 mod site;
 mod template;
 mod token;
 mod upkeep;
+mod withhold;
+mod xlsx;
 
 use ferrum_domain::reports::ReportSource;
 use ferrum_kernel::{Ctx, HookRegistry, Kernel, Result};
@@ -80,6 +88,7 @@ pub fn register(hooks: &mut HookRegistry) {
         .register("Form", Arc::new(form::FormHook))
         .register("FormResponse", Arc::new(response::ResponseHook))
         .register("FormTemplate", Arc::new(template::TemplateHook))
+        .register("FormInvitation", Arc::new(invitation::InvitationHook))
         .add_event_sink(Arc::new(response::FormsSink))
         .add_site(PACKAGE, Arc::new(site::FormsSite));
 }
@@ -106,7 +115,11 @@ mod tests {
         let schema = ferrum_meta::effective::build(&catalog, &["forms".to_string()], &[], 1).unwrap_or_else(|e| panic!("{e}"));
         assert!(schema.warnings.is_empty(), "{:?}", schema.warnings);
         let form = schema.entity("Form").expect("Form");
-        assert_eq!(form.def.actions.len(), 6);
+        assert_eq!(
+            form.def.actions.len(),
+            9,
+            "the form's actions: publish, close, duplicate, record_response, allow_embedding, prefill_link, send_survey, results, export"
+        );
         assert!(schema.entity("FormResponse").is_some_and(|e| e.def.owner_fields == ["form_owner"]));
         assert!(super::MANIFEST.contains("packages: [forms]"));
     }

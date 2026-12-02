@@ -4,6 +4,7 @@
 // a mistake where they made it. Pure, so it is tested without a browser.
 
 import { answerKeys, compile, Dbl, holds, toVal, type Val } from "./cel";
+import { evalFormula, parseFormula, show, sum } from "./formula";
 import { answerable, type Layout, type PForm, type PQuestion } from "./model";
 import { formatDate, t as tr } from "@ferrum/client";
 
@@ -230,32 +231,129 @@ function celValue(q: PQuestion, value: unknown): Val {
 
 // ───────────────────────────── what is shown ─────────────────────────────
 
-/** Per question (in order): whether this respondent sees it, decided as the server decides it
- *  (src/answers.rs `evaluate`): a question reads the answers before it, a page break shows or
- *  skips its whole page, and a hidden question's answer does not count. A condition this
- *  evaluator cannot run leaves its question shown. */
-export function visibility(form: PForm, answers: Answers, env: Env): boolean[] {
+/** What the walk through a form gives: per question whether it is shown, the calculated answers worked out so far
+ *  (key → decimal text, only those shown to respondents are drawn), and the ending reached, if the page can tell. */
+export interface Walk {
+  shown: boolean[];
+  computed: Record<string, string>;
+  ending: string | null;
+}
+
+const formulas = new Map<string, ReturnType<typeof parseFormula>>();
+function formulaOf(source: string) {
+  if (!formulas.has(source)) formulas.set(source, parseFormula(source, () => true));
+  return formulas.get(source);
+}
+
+/** What a formula reads of an answer (src/answers.rs `number_of`): numbers, decimals as written, chosen options' values. */
+function numberOf(q: PQuestion, raw: Raw, value: unknown): string | null {
+  const val = (o: string) => {
+    const i = q.options?.indexOf(o) ?? -1;
+    return i >= 0 ? (q.option_values?.[i] ?? null) : null;
+  };
+  switch (q.type) {
+    case "number":
+    case "rating":
+    case "nps":
+      return String(value);
+    case "decimal":
+      return typeof raw === "string" ? raw.replace(/,/g, "").trim() : String(value);
+    case "select":
+    case "dropdown":
+    case "likert":
+      return val(String(value));
+    case "multi_select": {
+      return sum((value as string[]).map(val).filter((v): v is string => v !== null));
+    }
+    default:
+      return null;
+  }
+}
+
+/** The walk through a form, as the server walks it (src/answers.rs `evaluate`): a question reads the answers before it, a
+ *  page break shows or skips its whole page, and its first jump rule that holds skips to a later page or ending; an ending
+ *  reached ends the form; a calculated answer is worked out exactly from the answers before it. A condition this
+ *  evaluator cannot run (one that reads the quiz score, which the page never knows) leaves its question shown, makes no
+ *  jump and chooses no ending: the server decides those. */
+export function walk(form: PForm, answers: Answers, env: Env): Walk {
   const view = new Map<string, Val>();
   for (const q of form.questions) if (answerable(q.type)) view.set(q.key, null);
   const vars = { answers: view as Val, today: env.today, now: env.now };
-  let pageShown = true;
+  const row: Record<string, unknown> = {};
+  const computed: Record<string, string> = {};
   const shown: boolean[] = [];
+  const test = (source: string): boolean | undefined => {
+    const program = compile(source);
+    return program ? holds(program, vars) : undefined;
+  };
+  let pageShown = true;
+  let skipTo: string | null = null;
+  let ending: string | null = null;
   for (const q of form.questions) {
-    const program = q.visible_if ? compile(q.visible_if) : null;
-    const holding = program ? holds(program, vars) : undefined;
-    const passes = holding ?? true;
+    if (ending) {
+      shown.push(false);
+      continue;
+    }
+    if (skipTo !== null) {
+      if (q.key !== skipTo) {
+        shown.push(false);
+        continue;
+      }
+      skipTo = null;
+      if (q.type === "ending") {
+        ending = q.key;
+        shown.push(false);
+        continue;
+      }
+      pageShown = q.visible_if ? (test(q.visible_if) ?? true) : true;
+      shown.push(pageShown);
+      continue;
+    }
+    const passes = q.visible_if ? (test(q.visible_if) ?? true) : true;
     if (q.type === "page_break") {
+      const jump = pageShown ? q.jump_rules?.find((r) => test(r.if) === true) : undefined;
+      if (jump) {
+        skipTo = jump.to;
+        shown.push(false);
+        continue;
+      }
       pageShown = passes;
       shown.push(passes);
+      continue;
+    }
+    if (q.type === "ending") {
+      shown.push(false);
+      // Only an ending the page can be sure of ends it here.
+      if (pageShown && (q.visible_if ? test(q.visible_if) === true : true)) ending = q.key;
       continue;
     }
     const visible = pageShown && passes;
     shown.push(visible);
     if (!visible || !answerable(q.type)) continue;
+    if (q.type === "calculated") {
+      const f = q.formula ? formulaOf(q.formula) : null;
+      const v = f && typeof f !== "string" ? evalFormula(f, row) : null;
+      if (v) {
+        const text = show(v, q.decimals ?? 2);
+        computed[q.key] = text;
+        row[q.key] = text;
+        view.set(q.key, new Dbl(Number(text)));
+      }
+      continue;
+    }
     const n = normalize(q, answers[q.key]);
-    if (n.kind === "ok") view.set(q.key, celValue(q, n.value));
+    if (n.kind === "ok") {
+      view.set(q.key, celValue(q, n.value));
+      const num = numberOf(q, answers[q.key], n.value);
+      if (num !== null) row[q.key] = num;
+    }
   }
-  return shown;
+  return { shown, computed, ending };
+}
+
+/** Per question (in order): whether this respondent sees it ([`walk`]). */
+export function visibility(form: PForm, answers: Answers, env: Env): boolean[] {
+  return walk(form, answers, env).shown;
 }
 
 /** The questions a question's condition reads, which come from earlier in the form. */

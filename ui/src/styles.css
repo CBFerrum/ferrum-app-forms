@@ -602,6 +602,13 @@ legend.fr-label + *,
 
 /* ── words to read ── */
 
+/* A calculation's running total, read only. */
+.fr-total {
+  display: block;
+  font-size: var(--text-xl);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
 .fr-statement h3 {
   font-size: var(--text-xl);
   font-weight: 650;
@@ -2412,5 +2419,101 @@ a.fm-stat {
 
   .fm-card-tags .fm-tag {
     display: none;
+  }
+}
+
+/* Coming back later, the language chooser, the link to change a response */
+.fr-later {
+  margin-top: 16px;
+  font-size: var(--text-sm);
+}
+
+.fr-later-form,
+.fr-later-saved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+}
+
+.fr-later-form label {
+  display: flex;
+  flex: 1 1 14rem;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fr-later-saved p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.fr-later-saved .input {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.fr-lang {
+  display: inline-block;
+  margin-top: 8px;
+}
+
+.fr-lang .select {
+  min-height: 36px;
+}
+
+.fr-edit-link {
+  font-size: var(--text-sm);
+}
+
+/* Narrowing the results and counting across two questions */
+.fm-slice {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem 1rem;
+  margin-block: 0.75rem;
+}
+
+.fm-crosstab {
+  overflow-x: auto;
+  margin-block: 1rem;
+}
+
+.fm-crosstab .num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The form's texts beside their translations */
+.fm-translate {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.fm-tr-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-block: 0.25rem;
+}
+
+.fm-tr-q {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0 0;
+}
+
+.fm-tr-q legend {
+  color: var(--text-faint, inherit);
+  font-size: var(--text-sm);
+  padding-inline-end: 0.5rem;
+}
+
+@media (max-width: 40rem) {
+  .fm-tr-row {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

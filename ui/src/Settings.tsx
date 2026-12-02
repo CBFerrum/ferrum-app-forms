@@ -259,6 +259,73 @@ export function Settings({ fields: f, set, rows, formId, errors }: SettingsProps
         </Field>
       </Section>
 
+      <Section title={tr("Coming back")} hint={tr("Nothing is kept for a person on an anonymous form, so these need a form that is not anonymous.")}>
+        <label className="check-field">
+          <input type="checkbox" checked={f.allow_save && !f.anonymous} disabled={f.anonymous} onChange={(e) => set({ allow_save: e.target.checked })} />
+          <span>{tr("Let people save their answers and finish later, from a link")}</span>
+        </label>
+        {errors.allow_save && <p className="field-error">{isolate(errors.allow_save)}</p>}
+        <Field label={tr("After sending, people can change their response")} htmlFor={`${id}-edit`} hint={tr("The answers they replace are kept. Not for forms with a file upload.")} error={errors.allow_edit}>
+          <select id={`${id}-edit`} className="select" value={f.allow_edit} disabled={f.anonymous} onChange={(e) => set({ allow_edit: e.target.value as Fields["allow_edit"] })}>
+            <option value="No">{tr("Never")}</option>
+            <option value="Until Closed">{tr("Until the form closes")}</option>
+            <option value="For Days">{tr("For a number of days")}</option>
+          </select>
+        </Field>
+        {f.allow_edit === "For Days" && (
+          <Field label={tr("Days after sending")} htmlFor={`${id}-edit-days`} error={errors.edit_days}>
+            <input id={`${id}-edit-days`} className="input num" type="number" min={1} max={365} inputMode="numeric" value={f.edit_days ?? ""} onChange={(e) => set({ edit_days: e.target.value === "" ? null : Number(e.target.value) })} />
+          </Field>
+        )}
+        <Field label={tr("Other languages")} htmlFor={`${id}-languages`} hint={tr("Codes separated by commas, such as fr, ar, hi. Then write the form's texts in each (Translate).")} error={errors.languages}>
+          <input id={`${id}-languages`} className="input" value={f.languages} maxLength={200} onChange={(e) => set({ languages: e.target.value })} />
+        </Field>
+        {errors.translations && <p className="field-error">{isolate(errors.translations)}</p>}
+      </Section>
+
+      {f.kind === "Survey" && (
+        <Section title={tr("Surveys other apps send")} hint={tr("Another app can ask a person for this survey about a ticket, an order or a visit, and hear the score back.")}>
+          <div className="fm-grid">
+            <Field label={tr("The score it gives back")} htmlFor={`${id}-metric`} error={errors.survey_metric}>
+              <select id={`${id}-metric`} className="select" value={f.survey_metric} onChange={(e) => set({ survey_metric: e.target.value as Fields["survey_metric"], ...(e.target.value === "None" ? { metric_question: "" } : {}) })}>
+                <option value="None">{tr("None")}</option>
+                <option value="NPS">{tr("NPS (0 to 10)")}</option>
+                <option value="CSAT">{tr("CSAT (a rating)")}</option>
+                <option value="CES">{tr("CES (a rating)")}</option>
+              </select>
+            </Field>
+            {f.survey_metric !== "None" && (
+              <Field label={tr("Read from")} htmlFor={`${id}-metric-q`} error={errors.metric_question}>
+                <select id={`${id}-metric-q`} className="select" value={f.metric_question} onChange={(e) => set({ metric_question: e.target.value })}>
+                  <option value="">{tr("Choose a question…")}</option>
+                  {rows.filter((r) => r.question_type === (f.survey_metric === "NPS" ? "nps" : "rating")).map((q) => (
+                    <option key={q.uid} value={q.key}>
+                      {q.label.trim() || q.key}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+          </div>
+          <div className="fm-grid">
+            <Field label={tr("Link works for (days)")} htmlFor={`${id}-inv-days`} hint={tr("Blank: 14.")} error={errors.invitation_days}>
+              <input id={`${id}-inv-days`} className="input num" type="number" min={1} max={365} inputMode="numeric" value={f.invitation_days ?? ""} onChange={(e) => set({ invitation_days: e.target.value === "" ? null : Number(e.target.value) })} />
+            </Field>
+            <Field label={tr("Do not ask a person again within (days)")} htmlFor={`${id}-cool`} hint={tr("Blank or 0: no wait.")} error={errors.survey_cooldown_days}>
+              <input id={`${id}-cool`} className="input num" type="number" min={0} max={3650} inputMode="numeric" value={f.survey_cooldown_days ?? ""} onChange={(e) => set({ survey_cooldown_days: e.target.value === "" ? null : Number(e.target.value) })} />
+            </Field>
+          </div>
+          <Field label={tr("Words in the invitation")} htmlFor={`${id}-inv-msg`} error={errors.invitation_message}>
+            <textarea id={`${id}-inv-msg`} className="textarea" rows={2} maxLength={2000} value={f.invitation_message} onChange={(e) => set({ invitation_message: e.target.value })} />
+          </Field>
+          {f.anonymous && (
+            <Field label={tr("Groups results can be split by")} htmlFor={`${id}-groups`} hint={tr("Keys such as department, location, separated by commas. The invitation names them; no link can.")} error={errors.group_fields}>
+              <input id={`${id}-groups`} className="input" value={f.group_fields} maxLength={500} onChange={(e) => set({ group_fields: e.target.value })} />
+            </Field>
+          )}
+        </Section>
+      )}
+
       <Section title={tr("Who is told")}>
         <label className="check-field">
           <input type="checkbox" checked={f.notify_on_response} onChange={(e) => set({ notify_on_response: e.target.checked })} />

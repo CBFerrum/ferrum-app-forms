@@ -14,7 +14,7 @@ import { accentVars } from "./accent";
 import { Notice, QuizResultView } from "./Done";
 import type { Opened, QuizResult, Receipt } from "./model";
 import { Frame, Runner } from "./Runner";
-import { APP_BASE, closedState, formPath, loginPath, Refreshed, resultPath, siteBase } from "./site";
+import { APP_BASE, closedState, editPath, formPath, loginPath, Refreshed, resultPath, siteBase } from "./site";
 import { solve } from "./work";
 
 /** Sooner than this after the page opened, the server keeps a response as spam (its default;
@@ -55,8 +55,19 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** What a response sends: the session, the answers, the trap, and what the opened form gave back to keep (its link's
  *  hidden values, a signed prefill's token) with the work it asked for. */
-export function responseBody(o: Opened, token: string, answers: Record<string, unknown>, honeypot: string, work?: string): Record<string, unknown> {
+export function responseBody(
+  o: Opened,
+  token: string,
+  answers: Record<string, unknown>,
+  honeypot: string,
+  work?: string,
+  more: { draft?: string | null; language?: string | null; invitation?: string | null } = {},
+): Record<string, unknown> {
   const body: Record<string, unknown> = { token, answers, honeypot };
+  // The draft these answers finish (it goes with them), the language the form was shown in, the survey invitation answered.
+  if (more.draft) body.draft = more.draft;
+  if (more.language) body.language = more.language;
+  if (more.invitation) body.invitation = more.invitation;
   if (o.hidden && Object.keys(o.hidden).length) body.hidden = o.hidden;
   if (o.prefill_token) body.prefill_token = o.prefill_token;
   if (work !== undefined) body.work = work;
@@ -109,6 +120,11 @@ export function RespondPage() {
   const opened = loaded?.kind === "form" ? loaded.opened : null;
   const internal = loaded?.kind === "form" && loaded.internal;
   const token = useRef("");
+  // The draft kept on the server for this respondent: its link's token and the revision they are at.
+  const draft = useRef<{ token: string | null; revision: number }>({ token: null, revision: 0 });
+  useEffect(() => {
+    draft.current = { token: opened?.draft?.token ?? null, revision: opened?.draft?.revision ?? 0 };
+  }, [opened?.draft?.token, opened?.draft?.revision]);
   const sessionAt = useRef(Date.now());
   useEffect(() => {
     token.current = opened?.token ?? "";
@@ -187,7 +203,8 @@ export function RespondPage() {
     const o = loaded.opened;
     const work = o.proof_of_work ? await solve(token.current, o.proof_of_work.bits) : undefined;
     try {
-      const receipt = await api.post<Receipt>(`${base}/f/${encodeURIComponent(slug)}/responses`, responseBody(o, token.current, answers, honeypot, work), { idempotencyKey: token.current });
+      const more = { draft: draft.current.token, language: o.form.language, invitation: query.i };
+      const receipt = await api.post<Receipt>(`${base}/f/${encodeURIComponent(slug)}/responses`, responseBody(o, token.current, answers, honeypot, work, more), { idempotencyKey: token.current });
       // Shown in a frame on another site: that page may want to know (the platform's runtime tells only the sites allowed).
       (window as { ferrum?: { embedDone?: () => void } }).ferrum?.embedDone?.();
       return receipt;
@@ -201,7 +218,48 @@ export function RespondPage() {
     }
   };
 
-  return <Runner form={form} prefill={loaded.opened.prefill} zone={zone} workspace={workspace} send={send} keep={keep} resultLink={(t) => resultPath(tenant, slug, t)} />;
+  // "Save and finish later": answers kept under the link they are given back by.
+  const later = async (answers: Record<string, unknown>, page: string, email: string) => {
+    const o = loaded.opened;
+    const body = { token: token.current, answers, page, hidden: o.hidden, email: email || undefined, draft: draft.current.token ?? undefined, revision: draft.current.revision };
+    const saved = await api.put<{ draft: string | null; revision: number; mailed: boolean }>(`${base}/f/${encodeURIComponent(slug)}/draft`, body);
+    draft.current = { token: saved.draft ?? draft.current.token, revision: saved.revision };
+    const link = new URL(window.location.href);
+    link.search = "";
+    if (draft.current.token) link.searchParams.set("resume", draft.current.token);
+    return { link: link.href, mailed: saved.mailed };
+  };
+  const onLanguage = (code: string | null) => {
+    const to = new URL(window.location.href);
+    if (code) to.searchParams.set("lang", code);
+    else to.searchParams.delete("lang");
+    window.location.assign(to.href);
+  };
+
+  if (loaded.opened.invitation?.state === "answered") {
+    return (
+      <Plain accent={form.theme.accent_color}>
+        <Notice icon={<Lock size={26} />} title={tr("You have already answered")}>
+          <p>{tr("Thank you: this link was used to answer once, and that answer was received.")}</p>
+        </Notice>
+      </Plain>
+    );
+  }
+  return (
+    <Runner
+      form={form}
+      prefill={loaded.opened.prefill}
+      resumed={loaded.opened.draft}
+      later={form.allow_save ? later : undefined}
+      onLanguage={form.languages?.length ? onLanguage : undefined}
+      zone={zone}
+      workspace={workspace}
+      send={send}
+      keep={keep}
+      resultLink={(t) => resultPath(tenant, slug, t)}
+      editLink={(t) => editPath(tenant, slug, t)}
+    />
+  );
 }
 
 // ───────────────────────────── a quiz result, kept as a link ─────────────────────────────

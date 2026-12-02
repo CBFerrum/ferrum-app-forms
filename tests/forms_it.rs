@@ -40,6 +40,14 @@ fn fields(e: &Error) -> Vec<String> {
     }
 }
 
+/// A link of Forms' own layout (60 bytes) whose MAC is wrong: it parses, so only the signature check refuses it.
+fn forged(link: &str) -> String {
+    let mut raw = B64URL_ENGINE.decode(link).unwrap();
+    assert_eq!(raw.len(), 60);
+    *raw.last_mut().unwrap() ^= 1;
+    B64URL_ENGINE.encode(raw)
+}
+
 /// The server's mailer: what the Mail app hands over when no account is set up.
 #[derive(Default)]
 struct TestMailer(Mutex<Vec<(String, String, String)>>);
@@ -310,6 +318,15 @@ async fn scenario() {
     actions_through_the_gate(&t).await;
     embedding_and_brand(&t).await;
     templates_make_forms(&t).await;
+    calculated_answers_and_endings(&t).await;
+    drafts_and_edits(&t).await;
+    a_portal_person_saves_and_changes_as_the_public(&t).await;
+    a_form_answers_in_the_respondents_language(&t).await;
+    filters_and_cross_tabs(&t).await;
+    anonymous_results_refuse_small_groups(&t).await;
+    surveys_as_operations(&t).await;
+    anonymous_invitation_responses_carry_no_person(&t).await;
+    anonymous_groups_never_show_for_a_group_of_one(&t).await;
     maintenance(&t).await;
     // Last: registering Forms again gives the process that kernel's handle.
     a_closed_vault(&t).await;
@@ -807,6 +824,732 @@ async fn templates_make_forms(t: &T) {
         .await
         .unwrap_err();
     assert!(fields(&e).contains(&"questions[0].options".to_string()), "{e:?}");
+}
+
+/// A form works out totals exactly from earlier answers and option values, jumps past what does not apply, ends where
+/// its rules say, and shows earlier answers in later text: the response keeps the total and the ending, the receipt
+/// says the ending's words with the answers in them, and a total sent by a client is refused.
+async fn calculated_answers_and_endings(t: &T) {
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Order", "min_fill_seconds": 0, "confirmation_message": "Thanks {{name}}, your total is {{total}}.",
+                   "questions": [
+                {"key": "name", "label": "Name", "question_type": "short_text", "required": true},
+                {"key": "size", "label": "Size", "question_type": "select", "options": ["S", "L"], "option_values": ["10", "12.50"], "required": true},
+                {"key": "qty", "label": "How many {{size}}?", "question_type": "number", "required": true},
+                {"key": "total", "label": "Total", "question_type": "calculated", "formula": "[size] * [qty] + 0.1 + 0.2", "decimals": 2},
+                {"key": "p2", "label": "Delivery", "question_type": "page_break", "jump_rules": [{"if": "answers.total > 100.0", "to": "big"}]},
+                {"key": "address", "label": "Address", "question_type": "long_text", "required": true},
+                {"key": "done", "label": "Thank you", "question_type": "ending", "help_text": "We will deliver {{qty}} to you."},
+                {"key": "big", "label": "A big order", "question_type": "ending", "help_text": "{{name}}, someone will call you about {{total}}.", "redirect_url": "https://example.com/big"}
+            ]}),
+        )
+        .await;
+    let big = t.respond(None, "order", json!({"name": "Asha", "size": "L", "qty": 9})).await;
+    assert_eq!(big["ending"]["key"], json!("big"), "{big}");
+    assert_eq!(big["message"], json!("Asha, someone will call you about 112.8."));
+    assert_eq!(big["redirect_url"], json!("https://example.com/big"));
+    let resp = t.response(&big).await;
+    assert_eq!((resp["answers"]["total"].clone(), resp["ending"].clone()), (json!("112.8"), json!("big")), "jumped past the required address");
+    let small = t.respond(None, "order", json!({"name": "Ravi", "size": "S", "qty": 2, "address": "1 Main St"})).await;
+    assert_eq!((small["ending"]["key"].clone(), small["message"].clone()), (json!("done"), json!("We will deliver 2 to you.")));
+    let (_, token) = t.open(None, "order").await;
+    let e = t.send(None, "order", &token, json!({"name": "Eve", "size": "S", "qty": 1, "total": "0.01", "address": "x"})).await.unwrap_err();
+    assert_eq!(fields(&e), ["total"], "a total is never taken from the client");
+    let (opened, _) = t.open(None, "order").await;
+    let q = &opened["form"]["questions"];
+    assert_eq!(
+        (q[3]["formula"].clone(), q[1]["option_values"].clone()),
+        (json!("[size] * [qty] + 0.1 + 0.2"), json!(["10", "12.5"])),
+        "the page can show the running total"
+    );
+    let e = t.k.update(&t.owner, "Form", uid(&form), obj(json!({"confirmation_message": "Hi {{nobody}}"})), None).await.unwrap_err();
+    assert!(fields(&e).contains(&"confirmation_message".to_string()), "a pipe to nothing is refused: {e:?}");
+}
+
+/// A respondent keeps unfinished answers on the server and finishes by a link; a draft goes when they send, two tabs
+/// cannot overwrite each other, and an address saves only so many an hour. After sending they may change the response
+/// within the form's window: the answers they replace are kept, two changes at once let one through, and erasure
+/// reaches drafts and the replaced answers.
+async fn drafts_and_edits(t: &T) {
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Long survey", "min_fill_seconds": 0, "allow_save": true, "allow_edit": "For Days", "edit_days": 3,
+                   "email_question": "mail", "one_response_per": "Email", "questions": [
+                {"key": "mail", "label": "Email", "question_type": "email", "required": true},
+                {"key": "mood", "label": "Mood", "question_type": "rating", "required": true},
+                {"key": "why", "label": "Why", "question_type": "long_text"}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    // ── drafts ──
+    let (_, token) = t.open(None, "long-survey").await;
+    let (_, saved) = t
+        .call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "answers": {"mail": "asha@example.test", "mood": 9, "nope": 1}, "page": "p2"})))
+        .await
+        .unwrap();
+    let draft = saved["draft"].as_str().unwrap().to_string();
+    assert_eq!(saved["revision"], json!(1));
+    let (_, opened) = t.call(None, "GET", &format!("/f/long-survey?resume={draft}"), None).await.unwrap();
+    assert_eq!(opened["draft"]["answers"], json!({"mail": "asha@example.test"}), "the invalid rating and the unknown key are not kept: {opened}");
+    assert_eq!(opened["draft"]["page"], json!("p2"));
+    let again = t
+        .call(
+            None,
+            "PUT",
+            "/f/long-survey/draft",
+            Some(json!({"token": token, "draft": draft, "revision": 1, "answers": {"mail": "asha@example.test", "mood": 4}})),
+        )
+        .await
+        .unwrap()
+        .1;
+    assert_eq!(again["revision"], json!(2));
+    let stale = t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "draft": draft, "revision": 1, "answers": {"mood": 1}}))).await;
+    assert!(matches!(stale, Err(Error::Conflict(_))), "another tab saved since: {stale:?}");
+    let wrong = format!("{}A", &draft[..draft.len() - 1]);
+    assert!(matches!(t.call(None, "GET", &format!("/f/long-survey?resume={wrong}"), None).await, Err(Error::NotFound(_))), "a changed secret opens nothing");
+    let (_, sent) = t
+        .call(None, "POST", "/f/long-survey/responses", Some(json!({"token": token, "draft": draft, "answers": {"mail": "asha@example.test", "mood": 4}})))
+        .await
+        .unwrap();
+    assert_eq!(t.count("select count(*) from e_form_draft where tenant_id = $1 and form = $2", fid).await, 0, "sending spends the draft");
+    // ── edits ──
+    let edit = sent["edit_token"].as_str().expect("an edit link").to_string();
+    let (_, mine) = t.call(None, "GET", &format!("/f/long-survey/edit/{edit}"), None).await.unwrap();
+    assert_eq!((mine["response"]["answers"]["mood"].clone(), mine["response"]["revision"].clone()), (json!(4), json!(0)));
+    let bad = forged(&edit);
+    assert!(matches!(t.call(None, "GET", &format!("/f/long-survey/edit/{bad}"), None).await, Err(Error::NotFound(_))), "a wrong signature opens nothing");
+    let bad_put =
+        t.call(None, "PUT", &format!("/f/long-survey/edit/{bad}"), Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 1}}))).await;
+    assert!(matches!(bad_put, Err(Error::NotFound(_))), "a wrong signature changes nothing: {bad_put:?}");
+    let (_, changed) = t
+        .call(
+            None,
+            "PUT",
+            &format!("/f/long-survey/edit/{edit}"),
+            Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 5, "why": "better"}})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed["revision"], json!(1));
+    let resp = t.response(&sent).await;
+    assert_eq!((resp["answers"]["mood"].clone(), resp["revision"].clone()), (json!(5), json!(1)));
+    assert_eq!(resp["revisions"][0]["answers"]["mood"], json!(4), "the replaced answers are kept");
+    let stale =
+        t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 0, "answers": {"mail": "asha@example.test", "mood": 1}}))).await;
+    assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
+    let other_mail =
+        t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 1, "answers": {"mail": "eve@example.test", "mood": 1}}))).await;
+    assert!(other_mail.is_err(), "the address the response is kept under cannot change: {other_mail:?}");
+    let mut tasks = Vec::new();
+    for mood in [2, 3] {
+        let (t, edit) = (t.clone(), edit.clone());
+        tasks.push(tokio::spawn(async move {
+            t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 1, "answers": {"mail": "asha@example.test", "mood": mood}})))
+                .await
+        }));
+    }
+    let mut ok = 0;
+    for task in tasks {
+        if task.await.unwrap().is_ok() {
+            ok += 1;
+        }
+    }
+    assert_eq!(ok, 1, "of two changes at once, one goes through");
+    // The window: past it, the link changes nothing.
+    t.exec("update e_form_response set submitted_at = submitted_at - interval '4 days' where tenant_id = $1 and id = $2", uid(&resp)).await;
+    let late =
+        t.call(None, "PUT", &format!("/f/long-survey/edit/{edit}"), Some(json!({"revision": 2, "answers": {"mail": "asha@example.test", "mood": 5}}))).await;
+    assert!(matches!(late, Err(Error::Forbidden(_))), "{late:?}");
+    let late_view = t.call(None, "GET", &format!("/f/long-survey/edit/{edit}"), None).await;
+    assert!(matches!(late_view, Err(Error::Forbidden(_))), "past the window the response is not shown either: {late_view:?}");
+    assert_eq!(t.get("FormResponse", uid(&resp)).await["revision"], json!(2), "the late change stored nothing");
+    // Rate: an address saves at most Forms Settings' drafts an hour.
+    let settings = t.list(&t.admin, "FormsSettings", json!({})).await;
+    t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"drafts_per_hour": 2})), None).await.unwrap();
+    let mut refused = None;
+    for _ in 0..3 {
+        let (_, token) = t.open(None, "long-survey").await;
+        if let Err(e) = t.call(None, "PUT", "/f/long-survey/draft", Some(json!({"token": token, "answers": {"mood": 3}}))).await {
+            refused = Some(e);
+        }
+    }
+    assert!(matches!(refused, Some(Error::TooManyRequests(_))), "{refused:?}");
+    t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"drafts_per_hour": 20})), None).await.unwrap();
+    t.exec("delete from forms_rate where tenant_id = $1 and form_id = $2", fid).await;
+    // Erasure reaches a draft's address and answers, and the answers a change replaced.
+    let (_, token) = t.open(None, "long-survey").await;
+    t.call(
+        None,
+        "PUT",
+        "/f/long-survey/draft",
+        Some(json!({"token": token, "answers": {"mail": "asha@example.test", "why": "kept for later"}, "email": "asha@example.test"})),
+    )
+    .await
+    .unwrap();
+    t.k.erase_personal_data(&t.admin, "asha@example.test", "asked").await.unwrap();
+    let left = t.text("select coalesce(string_agg(to_jsonb(d)::text, ' '), '') from e_form_draft d where tenant_id = $1 and form = $2", fid).await;
+    assert!(!left.contains("asha@example.test") && !left.contains("kept for later"), "{left}");
+    let after = t.get("FormResponse", uid(&resp)).await;
+    assert!(after["revisions"].as_array().is_none_or(|r| r.iter().all(|x| x["answers"].is_null())), "{}", after["revisions"]);
+    let anonymous = t.k.insert(&t.owner, "Form", obj(json!({"title": "Anon save", "anonymous": true, "allow_save": true}))).await;
+    assert!(anonymous.is_err(), "an anonymous form keeps no drafts: {anonymous:?}");
+}
+
+/// A signed-in customer (a portal account) is served on a form's page exactly as anyone is: what the link's token
+/// allows, nothing from the session: a draft they save and a response they change carry no user.
+async fn a_portal_person_saves_and_changes_as_the_public(t: &T) {
+    let mut portal = t.staff.clone();
+    portal.outside = true;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Customer note", "min_fill_seconds": 0, "allow_save": true, "allow_edit": "Until Closed",
+                   "questions": [{"key": "note", "label": "Note", "question_type": "short_text", "required": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    let (_, token) = t.open(Some(&portal), "customer-note").await;
+    let (_, saved) = t.call(Some(&portal), "PUT", "/f/customer-note/draft", Some(json!({"token": token, "answers": {"note": "half"}}))).await.unwrap();
+    let resume = saved["draft"].as_str().unwrap().to_string();
+    assert_eq!(t.text("select coalesce(respondent_user, '') from e_form_draft where tenant_id = $1 and form = $2", fid).await, "", "the session names no one");
+    // The link is the right: the same person, or anyone holding it, finishes it.
+    let (_, opened) = t.call(None, "GET", &format!("/f/customer-note?resume={resume}"), None).await.unwrap();
+    assert_eq!(opened["draft"]["answers"], json!({"note": "half"}));
+    let (_, sent) = t
+        .call(Some(&portal), "POST", "/f/customer-note/responses", Some(json!({"token": token, "draft": resume, "answers": {"note": "whole"}})))
+        .await
+        .unwrap();
+    let resp = t.response(&sent).await;
+    assert!(resp["respondent_user"].is_null() && resp["respondent_email"].is_null(), "{resp:?}");
+    let edit = sent["edit_token"].as_str().unwrap();
+    let (status, _) =
+        t.call(None, "PUT", &format!("/f/customer-note/edit/{edit}"), Some(json!({"revision": 0, "answers": {"note": "changed"}}))).await.unwrap();
+    assert_eq!(status, 200, "a person who holds the link, signed in or not");
+    assert!(t.call(Some(&portal), "GET", "/f/customer-note/edit/not-a-token", None).await.is_err(), "no token, no right");
+}
+
+/// A form in two languages: the page asks for one the form offers, labels and option labels come in it, what is sent and
+/// kept is the form's own option value, a published form needs every text in each language, and a language the form
+/// does not offer shows the form's own.
+async fn a_form_answers_in_the_respondents_language(t: &T) {
+    let questions = json!([
+        {"key": "size", "label": "Size", "question_type": "select", "options": ["Small", "Large"], "required": true},
+        {"key": "done", "label": "Thank you", "question_type": "ending", "help_text": "Your {{size}} pizza is on its way."}
+    ]);
+    let fr = json!({"title": "Commande de pizza", "confirmation_message": "Merci !",
+                    "questions": {"size": {"label": "Taille", "options": ["Petite", "Grande"]}, "done": {"label": "Merci", "help_text": "Votre pizza arrive."}}});
+    let form = t
+        .published(&t.owner, json!({"title": "Pizza order", "min_fill_seconds": 0, "languages": "fr", "translations": {"fr": fr}, "questions": questions}))
+        .await;
+    let (_, french) = t.call(None, "GET", "/f/pizza-order?lang=fr", None).await.unwrap();
+    let q = &french["form"]["questions"][0];
+    assert_eq!(
+        (french["form"]["title"].clone(), french["form"]["language"].clone(), french["form"]["languages"].clone()),
+        (json!("Commande de pizza"), json!("fr"), json!(["fr"]))
+    );
+    assert_eq!(
+        (q["label"].clone(), q["option_labels"].clone(), q["options"].clone()),
+        (json!("Taille"), json!(["Petite", "Grande"]), json!(["Small", "Large"]))
+    );
+    let (_, own) = t.call(None, "GET", "/f/pizza-order?lang=de", None).await.unwrap();
+    assert_eq!((own["form"]["title"].clone(), own["form"]["language"].clone()), (json!("Pizza order"), Value::Null), "a language the form does not offer");
+    let token = french["token"].as_str().unwrap().to_string();
+    let refused =
+        t.call(None, "POST", "/f/pizza-order/responses", Some(json!({"token": token, "language": "fr", "answers": {"size": "Grande"}}))).await.unwrap_err();
+    assert_eq!(fields(&refused), ["size"], "what is sent is the form's own option, not its translation");
+    let (_, token) = (0, t.open(None, "pizza-order").await.1);
+    let (status, receipt) =
+        t.call(None, "POST", "/f/pizza-order/responses", Some(json!({"token": token, "language": "fr", "answers": {"size": "Large"}}))).await.unwrap();
+    assert_eq!(status, 201);
+    assert_eq!((receipt["ending"]["title"].clone(), receipt["message"].clone()), (json!("Merci"), json!("Votre pizza arrive.")), "{receipt}");
+    let resp = t.response(&receipt).await;
+    assert_eq!((resp["answers"]["size"].clone(), resp["language"].clone()), (json!("Large"), json!("fr")), "results read alike whatever language was shown");
+    // A published form needs every text in each language; a draft may be unfinished.
+    let half = t.insert(&t.owner, "Form", json!({"title": "Half done", "languages": "fr, ar", "translations": {"fr": fr}, "questions": questions})).await;
+    let e = t.k.run_action(&t.owner, "Form", uid(&half), "publish", json!({})).await.unwrap_err();
+    assert!(fields(&e).contains(&"translations".to_string()), "{e:?}");
+    let e = t.k.update(&t.owner, "Form", uid(&form), obj(json!({"languages": "fr, not a code"})), None).await.unwrap_err();
+    assert!(fields(&e).contains(&"languages".to_string()), "{e:?}");
+}
+
+/// Results narrowed by answers and counted across two questions: every number follows the filter, a multi-select
+/// choice counts once per choice, the same through the owner's endpoint and the gate, and a spreadsheet's cells are
+/// typed.
+async fn filters_and_cross_tabs(t: &T) {
+    use ferrum_kernel::capability::Invocation;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Customers", "min_fill_seconds": 0, "questions": [
+                {"key": "country", "label": "Country", "question_type": "select", "options": ["IN", "US"], "required": true},
+                {"key": "likes", "label": "Likes", "question_type": "multi_select", "options": ["a", "b", "c"]},
+                {"key": "stars", "label": "Stars", "question_type": "rating"},
+                {"key": "note", "label": "Note", "question_type": "short_text"}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    for (country, likes, stars, note) in
+        [("IN", json!(["a", "b"]), 5, "=1+1"), ("IN", json!(["a"]), 4, ""), ("US", json!(["b", "c"]), 2, ""), ("US", json!(["a", "b", "c"]), 3, "")]
+    {
+        let mut answers = json!({"country": country, "likes": likes, "stars": stars});
+        if !note.is_empty() {
+            answers["note"] = json!(note);
+        }
+        t.respond(None, "customers", answers).await;
+    }
+    let get = |query: String| {
+        let t = t.clone();
+        async move { t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary{query}"), None).await }
+    };
+    assert_eq!(get(String::new()).await.unwrap().1["responses"], json!(4));
+    let india = get(format!("?filter={}", json!([{"key": "country", "op": "eq", "value": "IN"}]))).await.unwrap().1;
+    assert_eq!((india["responses"].clone(), india["filtered"].clone(), india["trend"].clone()), (json!(2), json!(true), json!([])), "{india}");
+    assert_eq!(india["questions"][2]["average"], json!("4.5"), "the averages follow the filter");
+    for (filter, expect) in [
+        (json!([{"key": "stars", "op": "gte", "value": 3}]), 3),
+        (json!([{"key": "country", "op": "in", "value": ["IN", "US"]}, {"key": "stars", "op": "lte", "value": 2}]), 1),
+        (json!([{"key": "likes", "op": "eq", "value": "c"}]), 2),
+        (json!([{"key": "country", "op": "ne", "value": "IN"}]), 2),
+        (json!([{"key": "note", "op": "answered"}]), 1),
+    ] {
+        assert_eq!(get(format!("?filter={filter}")).await.unwrap().1["responses"], json!(expect), "{filter}");
+    }
+    for bad in [json!([{"key": "nope", "op": "eq", "value": 1}]), json!([{"key": "stars", "op": "like", "value": 1}]), json!({"key": "stars"})] {
+        let e = get(format!("?filter={bad}")).await.unwrap_err();
+        assert_eq!(fields(&e), ["filter"], "{bad}");
+    }
+    // A cross-tab counts a multi-select choice once per choice, in the questions' own order.
+    let cross = get("?rows=country&columns=likes".into()).await.unwrap().1["crosstab"].clone();
+    assert_eq!(
+        cross,
+        json!({"rows": ["IN", "US"], "columns": ["a", "b", "c"], "cells": [[2, 1, 0], [1, 2, 2]], "row_totals": [3, 5], "column_totals": [3, 3, 2]}),
+        "a form that names its people withholds nothing"
+    );
+    let e = get("?rows=country".into()).await.unwrap_err();
+    assert_eq!(fields(&e), ["columns"]);
+    let e = get("?rows=country&columns=note".into()).await.unwrap_err();
+    assert_eq!(fields(&e), ["columns"], "a text question has no choices to count by");
+    // The same through the gate, as an agent would ask.
+    let run = |params: Value, key: &str| Invocation::new("forms.form.results", json!({"id": fid.to_string(), "params": params})).key(key);
+    let via =
+        t.k.invoke(
+            &t.owner,
+            run(json!({"filter": json!([{"key": "country", "op": "eq", "value": "US"}]).to_string(), "rows": "country", "columns": "stars"}), "res-1"),
+        )
+        .await
+        .expect("results");
+    assert_eq!((via.result["responses"].clone(), via.result["crosstab"]["cells"].clone()), (json!(2), json!([[1, 1]])), "{:?}", via.result);
+    assert!(matches!(t.k.invoke(&t.other, run(json!({}), "res-2")).await, Err(Error::Forbidden(_) | Error::NotFound(_))), "another user's form");
+    // Exports follow the filter; a spreadsheet is a spreadsheet, and its text cells stay text.
+    let csv = t
+        .raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv?filter={}", json!([{"key": "country", "op": "eq", "value": "IN"}])), None)
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8(csv.body).unwrap().matches("\r\n").count(), 3, "a header and the two Indian responses");
+    let book = t.raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.xlsx"), None).await.unwrap();
+    assert_eq!(book.content_type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    assert!(book.body.starts_with(b"PK"));
+    let made =
+        t.action(&t.owner, "Form", fid, "export", json!({"format": "csv", "filter": json!([{"key": "country", "op": "eq", "value": "US"}]).to_string()})).await;
+    assert_eq!(made["rows"], json!(2), "{made}");
+    assert!(made["file"].as_str().is_some_and(|f| f.starts_with("/files/")), "{made}");
+    let e = t.k.run_action(&t.owner, "Form", fid, "export", json!({"format": "pdf"})).await.unwrap_err();
+    assert_eq!(fields(&e), ["format"]);
+    assert!(t.k.run_action(&t.other, "Form", fid, "export", json!({})).await.is_err(), "another user's form");
+}
+
+/// An anonymous form shows no group of fewer than Forms Settings' minimum: filtered results come back suppressed with
+/// nothing in them, a cross-tab's small cells are empty, and its export takes no filter.
+async fn anonymous_results_refuse_small_groups(t: &T) {
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Pulse", "anonymous": true, "min_fill_seconds": 0, "questions": [
+                {"key": "team", "label": "Team", "question_type": "select", "options": ["Ops", "Dev"], "required": true},
+                {"key": "mood", "label": "Mood", "question_type": "rating", "required": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    for (team, mood) in [("Ops", 4), ("Ops", 4), ("Ops", 4), ("Ops", 4), ("Ops", 4), ("Ops", 5), ("Dev", 1), ("Dev", 2)] {
+        t.respond(None, "pulse", json!({"team": team, "mood": mood})).await;
+    }
+    let sum = |query: String| {
+        let t = t.clone();
+        async move { t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary{query}"), None).await.unwrap().1 }
+    };
+    let all = sum(String::new()).await;
+    assert_eq!((all["responses"].clone(), all["suppressed"].clone(), all["minimum_group"].clone()), (json!(8), json!(false), json!(5)));
+    let ops = sum(format!("?filter={}", json!([{"key": "team", "op": "eq", "value": "Ops"}]))).await;
+    assert_eq!((ops["responses"].clone(), ops["suppressed"].clone()), (json!(6), json!(false)));
+    let dev = sum(format!("?filter={}", json!([{"key": "team", "op": "eq", "value": "Dev"}]))).await;
+    assert_eq!(
+        (dev["responses"].clone(), dev["suppressed"].clone(), dev["questions"].clone()),
+        (Value::Null, json!(true), json!([])),
+        "two answered: a group too small to show"
+    );
+    let cross = sum("?rows=team&columns=mood".into()).await["crosstab"].clone();
+    assert_eq!(cross["rows"], json!(["Ops", "Dev"]));
+    let cells = cross["cells"].as_array().unwrap();
+    assert!(cells[1].as_array().unwrap().iter().all(|c| c.is_null() || c == &json!(0)), "Dev's cells are under the minimum: {cross}");
+    assert!(cells[0].as_array().unwrap().iter().any(|c| c == &json!(5)), "a cell of five or more is shown: {cross}");
+    let e = t
+        .raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv?filter={}", json!([{"key": "team", "op": "eq", "value": "Dev"}])), None)
+        .await
+        .unwrap_err();
+    assert_eq!(fields(&e), ["filter"], "an anonymous form's export takes no filter");
+    let csv = t.raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv"), None).await.unwrap();
+    let text = String::from_utf8(csv.body).unwrap();
+    assert!(!text.contains("respondent_email") && !text.contains("completion_seconds"), "{text}");
+    // A workspace may ask for more.
+    let settings = t.list(&t.admin, "FormsSettings", json!({})).await;
+    t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"anonymous_min_group": 7})), None).await.unwrap();
+    let ops = sum(format!("?filter={}", json!([{"key": "team", "op": "eq", "value": "Ops"}]))).await;
+    assert_eq!(ops["suppressed"], json!(true), "six answered, the minimum is seven now");
+    t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"anonymous_min_group": 5})), None).await.unwrap();
+}
+
+/// Another app asks for a survey about one event: one invitation per event and person (a repeat under another key
+/// answers `Already`), a cooldown per person, a signed link that opens the form and is answered once, the answer
+/// announced with its score, a cancelled or late link refused, and a call without the right refused.
+async fn surveys_as_operations(t: &T) {
+    use ferrum_kernel::capability::Invocation;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "After your visit", "kind": "Survey", "min_fill_seconds": 0, "survey_metric": "NPS", "metric_question": "nps", "survey_cooldown_days": 30,
+                   "questions": [{"key": "nps", "label": "Recommend us?", "question_type": "nps", "required": true},
+                                 {"key": "why", "label": "Why?", "question_type": "long_text", "allow_prefill": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    let subject = Uuid::now_v7();
+    let ask = |params: Value, key: &str| Invocation::new("forms.form.send_survey", json!({"id": fid.to_string(), "params": params})).key(key);
+    let params = |event: &str, email: &str| json!({"event_key": event, "recipient_email": email, "delivery": "Link", "subject_entity": "Customer", "subject_id": subject.to_string(), "prefill": "{\"why\": \"Fast\"}"});
+    let first = t.k.invoke(&t.owner, ask(params("visit:1", "Asha@Example.test"), "s-1")).await.expect("sent").result;
+    assert_eq!(first["status"], json!("Sent"), "{first}");
+    let link = first["link"].as_str().expect("a link for delivery Link").to_string();
+    assert!(link.contains("?i="), "{link}");
+    let again = t.k.invoke(&t.owner, ask(params("visit:1", "asha@example.test"), "s-2")).await.expect("again").result;
+    assert_eq!(
+        (again["status"].clone(), again["invitation"].clone(), again["link"].clone()),
+        (json!("Already"), first["invitation"].clone(), json!(link)),
+        "one per event and person"
+    );
+    let repeated = t.k.invoke(&t.owner, ask(params("visit:1", "Asha@Example.test"), "s-1")).await.expect("repeated");
+    assert!(repeated.repeated, "a repeat under the caller's key");
+    let cooling = t.k.invoke(&t.owner, ask(params("visit:2", "asha@example.test"), "s-3")).await.expect("cooling").result;
+    assert_eq!(cooling["status"], json!("Cooling"), "asked lately, whatever the event: {cooling}");
+    assert_eq!(t.count("select count(*) from e_form_invitation where tenant_id = $1 and form = $2", fid).await, 1);
+    let other_person = t.k.invoke(&t.owner, ask(params("visit:2", "ravi@example.test"), "s-4")).await.expect("another person").result;
+    assert_eq!(other_person["status"], json!("Sent"));
+    assert!(
+        matches!(t.k.invoke(&t.other, ask(params("visit:3", "x@example.test"), "s-5")).await, Err(Error::Forbidden(_) | Error::NotFound(_))),
+        "another user's form"
+    );
+    let e = t.k.invoke(&t.owner, ask(json!({"event_key": "visit:9"}), "s-6")).await.unwrap_err();
+    assert!(matches!(e, Error::Invalid(_)), "a recipient is needed: {e:?}");
+    let e =
+        t.k.invoke(
+            &t.owner,
+            ask(json!({"event_key": "v", "recipient_email": "a@b.test", "subject_entity": "NoSuchThing", "subject_id": subject.to_string()}), "s-7"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fields(&e), ["subject_entity"]);
+    // The link opens the form for that person and answers once.
+    let token = link.split("?i=").nth(1).unwrap().to_string();
+    let (_, opened) = t.call(None, "GET", &format!("/f/after-your-visit?i={token}"), None).await.unwrap();
+    assert_eq!((opened["invitation"]["state"].clone(), opened["prefill"]["why"].clone()), (json!("open"), json!("Fast")), "{opened}");
+    let session = opened["token"].as_str().unwrap().to_string();
+    let sent = |session: &str| {
+        let t = t.clone();
+        let (session, token) = (session.to_string(), token.clone());
+        async move {
+            t.call(None, "POST", "/f/after-your-visit/responses", Some(json!({"token": session, "invitation": token, "answers": {"nps": 9, "why": "Quick"}})))
+                .await
+        }
+    };
+    let (status, receipt) = sent(&session).await.unwrap();
+    assert_eq!(status, 201, "{receipt}");
+    let resp = t.response(&receipt).await;
+    assert_eq!(
+        (resp["invitation"].clone(), resp["subject_entity"].clone(), resp["subject_id"].clone(), resp["metric_score"].clone()),
+        (first["invitation"].clone(), json!("Customer"), json!(subject.to_string()), json!("9"))
+    );
+    assert_eq!(resp["respondent_email"], json!("asha@example.test"), "a survey that names its people knows who it asked");
+    let inv = t.get("FormInvitation", first["invitation"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(inv["status"], json!("Answered"));
+    // The caller hears of it, with the score and nothing of the answers.
+    let events = t
+        .text("select string_agg(payload::text, ' ') from outbox where tenant_id = $1 and topic = 'forms.survey_answered' and record_id = $2", uid(&resp))
+        .await;
+    assert!(
+        events.contains("\"metric_score\": \"9\"") && events.contains("\"subject_entity\": \"Customer\"") && events.contains(&subject.to_string()),
+        "{events}"
+    );
+    assert!(!events.contains("Quick") && !events.contains("asha@"), "{events}");
+    // A second answer through the same link, from another page, stores nothing.
+    let fresh = t.call(None, "GET", &format!("/f/after-your-visit?i={token}"), None).await.unwrap().1;
+    assert_eq!(fresh["invitation"]["state"], json!("answered"));
+    let (status, again) = sent(fresh["token"].as_str().unwrap()).await.unwrap();
+    assert_eq!((status, again["replayed"].clone()), (200, json!(true)), "{again}");
+    assert_eq!(t.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", fid).await, 1);
+    // A change by the respondent's edit link says so by the event again (next revision): checked with the edit tests.
+    // Another form's link, a forged one and a cancelled one open nothing.
+    assert!(matches!(t.call(None, "GET", "/f/after-your-visit?i=forged", None).await, Err(Error::NotFound(_))));
+    let ravi = other_person["invitation"].as_str().unwrap().parse().unwrap();
+    let ravi_link = other_person["link"].as_str().unwrap().to_string();
+    let ravi_token = ravi_link.split("?i=").nth(1).unwrap().to_string();
+    assert!(t.call(None, "GET", &format!("/f/after-your-visit?i={ravi_token}"), None).await.is_ok());
+    assert!(
+        matches!(t.call(None, "GET", &format!("/f/after-your-visit?i={}", forged(&ravi_token)), None).await, Err(Error::NotFound(_))),
+        "a link of the right layout with a wrong signature opens nothing"
+    );
+    t.action(&t.owner, "FormInvitation", ravi, "withdraw", json!({})).await;
+    assert!(
+        matches!(t.call(None, "GET", &format!("/f/after-your-visit?i={ravi_token}"), None).await, Err(Error::NotFound(_))),
+        "a cancelled invitation's link is refused"
+    );
+    assert!(t.k.run_action(&t.owner, "FormInvitation", uid(&inv), "withdraw", json!({})).await.is_err(), "an answered one is not cancelled");
+    // A late one: its time passed, so the link is refused and upkeep marks it.
+    let late = t.k.invoke(&t.owner, ask(params("visit:4", "late@example.test"), "s-8")).await.expect("late").result;
+    let late_id: Uuid = late["invitation"].as_str().unwrap().parse().unwrap();
+    let late_token = late["link"].as_str().unwrap().split("?i=").nth(1).unwrap().to_string();
+    t.exec("update e_form_invitation set expires_at = now() - interval '1 hour' where tenant_id = $1 and id = $2", late_id).await;
+    assert!(matches!(t.call(None, "GET", &format!("/f/after-your-visit?i={late_token}"), None).await, Err(Error::NotFound(_))));
+    ferrum_app_forms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    assert_eq!(t.get("FormInvitation", late_id).await["status"], json!("Expired"));
+    // A survey set for later waits, then goes by upkeep, once.
+    let later = t.k.invoke(&t.owner, ask(json!({"event_key": "visit:5", "recipient_email": "later@example.test", "send_at": (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339()}), "s-9")).await.expect("later").result;
+    assert_eq!(later["status"], json!("Scheduled"));
+    let later_id: Uuid = later["invitation"].as_str().unwrap().parse().unwrap();
+    t.exec("update e_form_invitation set send_at = now() - interval '1 minute' where tenant_id = $1 and id = $2", later_id).await;
+    ferrum_app_forms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    assert_eq!(t.get("FormInvitation", later_id).await["status"], json!("Sent"));
+    t.drain().await;
+    // Erasure reaches the invitation's person.
+    t.k.erase_personal_data(&t.admin, "later@example.test", "asked").await.unwrap();
+    assert!(t.get("FormInvitation", later_id).await["recipient_email"].is_null());
+}
+
+/// An anonymous survey keeps nothing that ties an answer to a person: the response holds only the groups the
+/// invitation named, the invitation is not changed by being answered, a second answer stores nothing, reminders go to
+/// everyone, and no event tells who answered.
+async fn anonymous_invitation_responses_carry_no_person(t: &T) {
+    use ferrum_kernel::capability::Invocation;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Engagement 2026", "kind": "Survey", "anonymous": true, "min_fill_seconds": 0, "group_fields": "department",
+                   "questions": [{"key": "mood", "label": "Mood", "question_type": "rating", "required": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    let ask = |email: &str, key: &str| {
+        Invocation::new(
+            "forms.form.send_survey",
+            json!({"id": fid.to_string(), "params": {"event_key": "cycle-1", "recipient_email": email, "delivery": "Link",
+            "attributes": "{\"department\": \"Ops\"}"}}),
+        )
+        .key(key)
+    };
+    let asha = t.k.invoke(&t.owner, ask("asha@example.test", "a-1")).await.expect("asha").result;
+    t.k.invoke(&t.owner, ask("ravi@example.test", "a-2")).await.expect("ravi");
+    let asha_id: Uuid = asha["invitation"].as_str().unwrap().parse().unwrap();
+    let token = asha["link"].as_str().unwrap().split("?i=").nth(1).unwrap().to_string();
+    let e =
+        t.k.invoke(
+            &t.owner,
+            Invocation::new(
+                "forms.form.send_survey",
+                json!({"id": fid.to_string(), "params": {"event_key": "c", "recipient_email": "x@example.test", "prefill": "{\"mood\": 3}"}}),
+            )
+            .key("a-3"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fields(&e), ["prefill"], "{e:?}");
+    assert!(format!("{e:?}").contains("an anonymous survey takes no prefilled answers"), "refused because the survey is anonymous: {e:?}");
+    let e =
+        t.k.invoke(
+            &t.owner,
+            Invocation::new(
+                "forms.form.send_survey",
+                json!({"id": fid.to_string(), "params": {"event_key": "c", "recipient_email": "x@example.test", "attributes": "{\"salary\": \"9\"}"}}),
+            )
+            .key("a-4"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fields(&e), ["attributes"], "only the form's own groups");
+    let invitation_before = t.text("select to_jsonb(i)::text from e_form_invitation i where tenant_id = $1 and id = $2", asha_id).await;
+    let (_, opened) = t.call(None, "GET", &format!("/f/engagement-2026?i={token}"), None).await.unwrap();
+    assert!(opened["hidden"].as_object().is_none_or(|h| h.is_empty()), "the groups are not sent to the page: {opened}");
+    let post = |session: String| {
+        let (t, token) = (t.clone(), token.clone());
+        async move {
+            t.call(None, "POST", "/f/engagement-2026/responses", Some(json!({"token": session, "invitation": token, "answers": {"mood": 4}}))).await.unwrap()
+        }
+    };
+    let (status, receipt) = post(opened["token"].as_str().unwrap().to_string()).await;
+    assert_eq!(status, 201, "{receipt}");
+    let resp = t.find_one("FormResponse", json!({"form": fid.to_string()})).await;
+    for k in
+        ["respondent_email", "respondent_name", "respondent_user", "ip_hash", "session", "completion_seconds", "invitation", "subject_entity", "subject_id"]
+    {
+        assert!(resp[k].is_null(), "{k} must not be kept: {}", resp[k]);
+    }
+    assert!(resp["hidden"].is_null(), "a group is never on a response of an anonymous form: {}", resp["hidden"]);
+    assert_eq!(
+        t.text("select string_agg(name || '=' || value, ',') from forms_group where tenant_id = $1 and response_id = $2", uid(&resp)).await,
+        "department=Ops",
+        "kept beside it, for counts"
+    );
+    let row = t.text("select to_jsonb(r)::text from e_form_response r where tenant_id = $1 and id = $2", uid(&resp)).await;
+    for identifying in ["asha@example.test", &asha_id.to_string(), "203.0.113.7", "Ops"] {
+        assert!(!row.contains(identifying), "{identifying} in {row}");
+    }
+    let audit = t
+        .text(
+            "select string_agg(coalesce(diff::text, '') || ' ' || coalesce(actor::text, ''), ' ') from audit_event where tenant_id = $1 and record_id = $2",
+            uid(&resp),
+        )
+        .await;
+    assert!(!audit.contains("asha@example.test") && !audit.contains(&asha_id.to_string()), "{audit}");
+    assert_eq!(
+        t.text("select to_jsonb(i)::text from e_form_invitation i where tenant_id = $1 and id = $2", asha_id).await,
+        invitation_before,
+        "answering does not change the invitation: not its status, its time, its version"
+    );
+    assert_eq!(
+        t.count("select count(*) from outbox where tenant_id = $1 and topic = 'forms.survey_answered' and payload ->> 'form' = (select $2::uuid::text)", fid)
+            .await,
+        0,
+        "no event names who answered"
+    );
+    // A second answer through the same link stores nothing and answers as the first did.
+    let (_, opened) = t.call(None, "GET", &format!("/f/engagement-2026?i={token}"), None).await.unwrap();
+    let (status, again) = post(opened["token"].as_str().unwrap().to_string()).await;
+    assert_eq!((status, again["replayed"].clone()), (200, json!(true)), "{again}");
+    assert_eq!(t.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", fid).await, 1);
+    // Reminders go to every invitation that was mailed, whoever answered: what was sent says nothing of who answered. (One
+    // given as a link has no mail to remind by.)
+    let mut mailed = Vec::new();
+    for (n, email) in ["m1@example.test", "m2@example.test"].into_iter().enumerate() {
+        let made = t
+            .k
+            .invoke(
+                &t.owner,
+                Invocation::new(
+                    "forms.form.send_survey",
+                    json!({"id": fid.to_string(), "params": {"event_key": "cycle-1", "recipient_email": email, "delivery": "Email", "attributes": "{\"department\": \"Dev\"}"}}),
+                )
+                .key(format!("m-{n}")),
+            )
+            .await
+            .expect("mailed")
+            .result;
+        mailed.push(made["invitation"].as_str().unwrap().parse::<Uuid>().unwrap());
+    }
+    t.exec("update e_form_invitation set sent_at = now() - interval '8 days', expires_at = now() + interval '6 days' where tenant_id = $1 and form = (select $2::uuid)", fid).await;
+    ferrum_app_forms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    let reminded = |id: Uuid| {
+        let t = t.clone();
+        async move { t.text("select reminders_sent::text from e_form_invitation where tenant_id = $1 and id = $2", id).await }
+    };
+    assert_eq!((reminded(mailed[0]).await, reminded(mailed[1]).await, reminded(asha_id).await), ("1".to_string(), "1".to_string(), "0".to_string()));
+    // The groups can be asked for in results, but one response is a group too small to show: nothing of it comes back.
+    let sum = t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary?rows=department&columns=mood"), None).await.unwrap().1;
+    assert_eq!((sum["suppressed"].clone(), sum["crosstab"].clone(), sum["responses"].clone()), (json!(true), Value::Null, Value::Null), "{sum}");
+}
+
+/// A group of one never shows: not on a response, in the list, an export, the plain results, an event, nor as a count under
+/// the minimum; a withheld cell is not found again by subtraction.
+async fn anonymous_groups_never_show_for_a_group_of_one(t: &T) {
+    use ferrum_kernel::capability::Invocation;
+    let form = t
+        .published(
+            &t.owner,
+            json!({"title": "Pulse by team", "anonymous": true, "min_fill_seconds": 0, "group_fields": "department",
+                   "questions": [{"key": "mood", "label": "Mood", "question_type": "rating", "required": true}]}),
+        )
+        .await;
+    let fid = uid(&form);
+    let mut n = 0;
+    for (department, mood, times) in [("Ops", 4, 6), ("Ops", 5, 1), ("Dev", 4, 6), ("Legal", 4, 1)] {
+        for _ in 0..times {
+            n += 1;
+            let sent =
+                t.k.invoke(
+                    &t.owner,
+                    Invocation::new(
+                        "forms.form.send_survey",
+                        json!({"id": fid.to_string(), "params": {"event_key": "pulse", "recipient_email": format!("p{n}@example.test"),
+                    "delivery": "Link", "attributes": json!({"department": department}).to_string()}}),
+                    )
+                    .key(format!("g-{n}")),
+                )
+                .await
+                .expect("sent")
+                .result;
+            let link = sent["link"].as_str().unwrap().to_string();
+            let token = link.split("?i=").nth(1).unwrap().to_string();
+            let session = t.call(None, "GET", &format!("/f/pulse-by-team?i={token}"), None).await.unwrap().1["token"].as_str().unwrap().to_string();
+            let (status, _) = t
+                .call(None, "POST", "/f/pulse-by-team/responses", Some(json!({"token": session, "invitation": token, "answers": {"mood": mood}})))
+                .await
+                .unwrap();
+            assert_eq!(status, 201);
+        }
+    }
+    let sum = |q: String| {
+        let t = t.clone();
+        async move { t.call(Some(&t.owner), "GET", &format!("/forms/{fid}/summary{q}"), None).await.unwrap().1 }
+    };
+    // Nowhere next to a single response, or beside the plain numbers.
+    let everything = [
+        serde_json::to_string(&t.list(&t.admin, "FormResponse", json!({"form": fid.to_string()})).await).unwrap(),
+        String::from_utf8(t.raw(Some(&t.owner), "GET", &format!("/forms/{fid}/export.csv"), None).await.unwrap().body).unwrap(),
+        sum(String::new()).await.to_string(),
+        t.text("select string_agg(to_jsonb(r)::text, ' ') from e_form_response r where tenant_id = $1 and form = $2", fid).await,
+        t.text("select coalesce(string_agg(payload::text, ' '), '') from outbox where tenant_id = $1 and topic like 'FormResponse.%' and payload::text like '%' || $2::text || '%'", fid).await,
+    ];
+    for place in &everything {
+        assert!(!place.contains("Legal") && !place.contains("Ops") && !place.contains("Dev"), "a group value beside a response: {place}");
+    }
+    // As counts: a group of one is a withheld cell, with the totals that would give it away.
+    let cross = sum("?rows=department&columns=mood".into()).await["crosstab"].clone();
+    let at = |label: &str| cross["rows"].as_array().unwrap().iter().position(|r| r == label).unwrap();
+    let (ops, dev, legal) = (at("Ops"), at("Dev"), at("Legal"));
+    let cell = |r: usize, c: &str| cross["cells"][r][cross["columns"].as_array().unwrap().iter().position(|x| x == c).unwrap()].clone();
+    assert_eq!(
+        (cell(ops, "4"), cell(ops, "5"), cell(dev, "4"), cell(legal, "4"), cell(dev, "5")),
+        (json!(6), Value::Null, json!(6), Value::Null, json!(0)),
+        "{cross}"
+    );
+    assert_eq!(
+        (cross["row_totals"][ops].clone(), cross["row_totals"][dev].clone(), cross["row_totals"][legal].clone()),
+        (Value::Null, json!(6), Value::Null),
+        "{cross}"
+    );
+    let c4 = cross["columns"].as_array().unwrap().iter().position(|x| x == "4").unwrap();
+    assert_eq!(cross["column_totals"][c4], Value::Null, "the column of a withheld cell shows no total: 13 less 12 would be the one");
+    // A filter on a group of one is too small; on a bigger one, the question's counts under the minimum are withheld too.
+    let legal_only = sum(format!("?filter={}", json!([{"key": "department", "op": "eq", "value": "Legal"}]))).await;
+    assert_eq!((legal_only["suppressed"].clone(), legal_only["responses"].clone()), (json!(true), Value::Null));
+    let ops_only = sum(format!("?filter={}", json!([{"key": "department", "op": "eq", "value": "Ops"}]))).await;
+    assert_eq!(ops_only["responses"], json!(7));
+    let mood = &ops_only["questions"][0];
+    assert!(mood["answered"].is_null() && mood["average"].is_null(), "{mood}");
+    assert!(mood["distribution"].as_array().unwrap().iter().any(|d| d["value"] == json!(5) && d["count"].is_null() && d["percent"].is_null()), "{mood}");
+    assert_eq!(
+        t.count("select count(*) from outbox where tenant_id = $1 and topic = 'forms.survey_answered' and payload ->> 'form' = (select $2::uuid::text)", fid)
+            .await,
+        0
+    );
 }
 
 // ───────────────────────────── definitions ─────────────────────────────

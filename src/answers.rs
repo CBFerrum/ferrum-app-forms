@@ -4,7 +4,7 @@
 
 use crate::files;
 use crate::logic::Vars;
-use crate::model::{Definition, Kind, OPTION_MAX_CHARS, Question, Range};
+use crate::model::{Definition, Kind, OPTION_MAX_CHARS, Question, Range, SCORE};
 use chrono::offset::LocalResult;
 use chrono::{DateTime, NaiveDateTime, NaiveTime, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -26,13 +26,17 @@ pub struct Upload {
     pub data: Vec<u8>,
 }
 
-/// A response's answers after checking: only visible, answered questions.
+/// A response's answers after checking: only visible, answered questions, with the calculated ones worked out.
 #[derive(Debug, Clone, Default)]
 pub struct Submission {
     pub answers: Map<String, Value>,
     pub uploads: Vec<Upload>,
     /// Per question (in order): shown to this respondent.
     pub visible: Vec<bool>,
+    /// The ending the respondent reached (its key), if the form has one that applies.
+    pub ending: Option<String>,
+    /// A quiz's points, as the walk counted them (the same as [`grade`]'s score).
+    pub score: Decimal,
 }
 
 /// Where the answers are read: the workspace's zone (for date-times without an offset) and the
@@ -352,30 +356,87 @@ pub fn normalize(q: &Question, v: &Value, tz: Tz) -> Result<Option<(Value, Vec<U
             }
             Ok(Some((Value::Array(shown), uploads)))
         }
-        Kind::PageBreak | Kind::Statement => Ok(None),
+        Kind::PageBreak | Kind::Statement | Kind::Ending | Kind::Calculated => Ok(None),
+    }
+}
+
+/// What a formula reads of an answer: a number, a decimal, a scale, a chosen option's value, the sum of chosen options'
+/// values, a calculated value. `None` for anything else.
+fn number_of(q: &Question, v: &Value) -> Option<Decimal> {
+    match q.kind {
+        Kind::Number | Kind::Rating | Kind::Nps => v.as_i64().map(Decimal::from),
+        Kind::Decimal | Kind::Calculated => v.as_str().and_then(|s| Decimal::from_str(s).ok()),
+        Kind::Select | Kind::Dropdown | Kind::Likert => v.as_str().and_then(|s| q.option_value(s)),
+        Kind::MultiSelect => {
+            let chosen: Vec<Decimal> = v.as_array()?.iter().filter_map(Value::as_str).filter_map(|s| q.option_value(s)).collect();
+            (!chosen.is_empty()).then(|| chosen.into_iter().sum())
+        }
+        _ => None,
     }
 }
 
 /// How an answer looks to a condition: numbers as numbers, files as their names.
 fn cel_value(q: &Question, v: &Value) -> Value {
     match q.kind {
-        Kind::Decimal => v.as_str().and_then(|s| Decimal::from_str(s).ok()).and_then(|d| d.to_f64()).map_or(Value::Null, |f| json!(f)),
+        Kind::Decimal | Kind::Calculated => v.as_str().and_then(|s| Decimal::from_str(s).ok()).and_then(|d| d.to_f64()).map_or(Value::Null, |f| json!(f)),
         Kind::File => Value::Array(v.as_array().map(|a| a.iter().map(|f| f["file_name"].clone()).collect()).unwrap_or_default()),
         _ => v.clone(),
     }
 }
 
-/// Checks a response's answers against the definition. Unknown keys are refused; hidden
-/// questions are skipped and their answers dropped; every error names its question key.
+/// Checks a response's answers against the definition, walking the questions in order. Unknown keys and calculated
+/// ones are refused; hidden questions are skipped and their answers dropped; a page break's first rule that holds skips
+/// to its target (only ever forward, so the walk ends); an ending reached ends the form. Calculated answers are worked
+/// out in exact decimals over the answers before them and the score so far. Every error names its question key.
 pub fn evaluate(def: &Definition, raw: &Map<String, Value>, env: &Env) -> Result<Submission, Vec<FieldError>> {
-    let mut errors: Vec<FieldError> = raw.keys().filter(|k| def.question(k).is_none()).map(|k| FieldError::new(k, "is not a question of this form")).collect();
+    let mut errors: Vec<FieldError> = raw
+        .keys()
+        .filter_map(|k| match def.question(k) {
+            Some(q) if q.kind.sent() => None,
+            Some(_) => Some(FieldError::new(k, "is calculated from the other answers: it is never sent")),
+            None => Some(FieldError::new(k, "is not a question of this form")),
+        })
+        .collect();
     let mut view = Value::Object(def.answerable().map(|q| (q.key.clone(), Value::Null)).collect());
+    // What formulas read: exact numbers by key, and the score so far.
+    let mut row = Map::new();
     let mut out = Submission::default();
     let mut page_shown = true;
+    // A jump's target: questions are hidden until it is reached.
+    let mut skip_to: Option<&str> = None;
+    let mut ended = false;
     for q in &def.questions {
-        let shown = q.visible_if.as_ref().is_none_or(|c| c.holds(&Vars { answers: &view, today: &env.today, now: &env.now }));
+        if ended {
+            out.visible.push(false);
+            continue;
+        }
+        if let Some(target) = skip_to {
+            if q.key != target {
+                out.visible.push(false);
+                continue;
+            }
+            skip_to = None;
+            if q.kind == Kind::Ending {
+                out.ending = Some(q.key.clone());
+                out.visible.push(false);
+                ended = true;
+                continue;
+            }
+            // A page break jumped to: its own rules decide leaving the page before it, which was skipped.
+            let shown = q.visible_if.as_ref().is_none_or(|c| c.holds(&vars(&view, out.score, env)));
+            page_shown = shown;
+            out.visible.push(shown);
+            continue;
+        }
+        let shown = q.visible_if.as_ref().is_none_or(|c| c.holds(&vars(&view, out.score, env)));
         match q.kind {
             Kind::PageBreak => {
+                // Leaving the page before this break: its first rule that holds says where to go on.
+                if page_shown && let Some(j) = q.jumps.iter().find(|j| j.when.holds(&vars(&view, out.score, env))) {
+                    skip_to = Some(j.to.as_str());
+                    out.visible.push(false);
+                    continue;
+                }
                 page_shown = shown;
                 out.visible.push(shown);
                 continue;
@@ -384,11 +445,30 @@ pub fn evaluate(def: &Definition, raw: &Map<String, Value>, env: &Env) -> Result
                 out.visible.push(page_shown && shown);
                 continue;
             }
+            Kind::Ending => {
+                // Reached in order: the form ends here when its condition holds.
+                out.visible.push(false);
+                if page_shown && shown {
+                    out.ending = Some(q.key.clone());
+                    ended = true;
+                }
+                continue;
+            }
             _ => {}
         }
         let visible = page_shown && shown;
         out.visible.push(visible);
         if !visible {
+            continue;
+        }
+        if q.kind == Kind::Calculated {
+            row.insert(SCORE.into(), json!(out.score.to_string()));
+            let Some(v) = q.formula.as_ref().and_then(|f| f.eval(&row)) else { continue };
+            let v = v.round_dp_with_strategy(q.decimals, rust_decimal::RoundingStrategy::MidpointAwayFromZero).normalize();
+            let text = json!(v.to_string());
+            view[q.key.as_str()] = cel_value(q, &text);
+            row.insert(q.key.clone(), text.clone());
+            out.answers.insert(q.key.clone(), text);
             continue;
         }
         match normalize(q, raw.get(&q.key).unwrap_or(&Value::Null), env.tz) {
@@ -401,12 +481,24 @@ pub fn evaluate(def: &Definition, raw: &Map<String, Value>, env: &Env) -> Result
                     continue;
                 }
                 view[q.key.as_str()] = cel_value(q, &v);
+                if let Some(n) = number_of(q, &v) {
+                    row.insert(q.key.clone(), json!(n.to_string()));
+                }
+                if let Some(correct) = &q.correct
+                    && is_correct(q, Some(&v), correct)
+                {
+                    out.score += q.points;
+                }
                 out.answers.insert(q.key.clone(), v);
                 out.uploads.extend(uploads);
             }
         }
     }
     if errors.is_empty() { Ok(out) } else { Err(errors) }
+}
+
+fn vars<'a>(view: &'a Value, score: Decimal, env: &'a Env) -> Vars<'a> {
+    Vars { answers: view, score: score.to_f64().unwrap_or(0.0), today: &env.today, now: &env.now }
 }
 
 #[derive(Debug, Clone)]
@@ -632,5 +724,106 @@ mod tests {
         assert_eq!(display(&d.questions[1], &json!(["Y", "X"])), "Y > X");
         assert_eq!(display(&d.questions[2], &json!(true)), "Yes");
         assert_eq!(display(&d.questions[3], &json!(["A", "B"])), "A, B");
+    }
+
+    fn plain(v: Value) -> Definition {
+        let rows: Vec<Map<String, Value>> = v.as_array().unwrap().iter().map(|r| r.as_object().unwrap().clone()).collect();
+        let (d, errors) = Definition::parse(&rows, chrono_tz::UTC, false);
+        assert!(errors.is_empty(), "{errors:?}");
+        d
+    }
+
+    fn sent(d: &Definition, v: Value) -> Result<Submission, Vec<FieldError>> {
+        evaluate(d, v.as_object().unwrap(), &Env::new(chrono_tz::UTC))
+    }
+
+    #[test]
+    fn calculated_totals_are_exact_decimals() {
+        let d = plain(json!([
+            {"key": "a", "label": "A", "question_type": "decimal"},
+            {"key": "b", "label": "B", "question_type": "decimal"},
+            {"key": "size", "label": "Size", "question_type": "select", "options": ["S", "L"], "option_values": ["10", "12.50"]},
+            {"key": "extras", "label": "Extras", "question_type": "multi_select", "options": ["x", "y", "z"], "option_values": ["1", "2", "4"]},
+            {"key": "sum", "label": "Sum", "question_type": "calculated", "formula": "[a] + [b]"},
+            {"key": "third", "label": "Third", "question_type": "calculated", "formula": "[sum] / 3", "decimals": 2},
+            {"key": "half", "label": "Half", "question_type": "calculated", "formula": "0.125 * 1", "decimals": 2},
+            {"key": "order", "label": "Order", "question_type": "calculated", "formula": "[size] + [extras]"},
+            {"key": "zero", "label": "Zero", "question_type": "calculated", "formula": "[a] / ([b] - [b])"}
+        ]));
+        let s = sent(&d, json!({"a": "0.1", "b": "0.2", "size": "L", "extras": ["x", "z"]})).unwrap();
+        assert_eq!(s.answers["sum"], json!("0.3"), "no floating point");
+        assert_eq!(s.answers["third"], json!("0.1"));
+        assert_eq!(s.answers["half"], json!("0.13"), "halves away from zero");
+        assert_eq!(s.answers["order"], json!("17.5"));
+        assert!(!s.answers.contains_key("zero"), "a division by zero is empty");
+        let missing = sent(&d, json!({"a": "1"})).unwrap();
+        assert!(!missing.answers.contains_key("sum"), "a missing input leaves it empty");
+    }
+
+    #[test]
+    fn a_calculated_value_sent_by_a_client_is_refused() {
+        let d = plain(
+            json!([{"key": "a", "label": "A", "question_type": "number"}, {"key": "t", "label": "T", "question_type": "calculated", "formula": "[a] * 2"}]),
+        );
+        let e = sent(&d, json!({"a": 2, "t": "1000"})).unwrap_err();
+        assert_eq!(e.iter().map(|f| (f.field.as_str(), f.message.contains("calculated"))).collect::<Vec<_>>(), [("t", true)]);
+        assert_eq!(sent(&d, json!({"a": 2})).unwrap().answers["t"], json!("4"));
+    }
+
+    #[test]
+    fn a_jump_hides_the_pages_it_passes() {
+        let d = plain(json!([
+            {"key": "member", "label": "Member?", "question_type": "checkbox"},
+            {"key": "p2", "label": "Two", "question_type": "page_break", "jump_rules": [{"if": "answers.member == true", "to": "p3"}]},
+            {"key": "why", "label": "Why not?", "question_type": "long_text", "required": true},
+            {"key": "p3", "label": "Three", "question_type": "page_break"},
+            {"key": "stars", "label": "Stars", "question_type": "rating", "required": true}
+        ]));
+        let member = sent(&d, json!({"member": true, "why": "ignored", "stars": 5})).unwrap();
+        assert_eq!(Value::Object(member.answers), json!({"member": true, "stars": 5}), "the skipped page's required question is not required");
+        assert_eq!(member.visible, [true, false, false, true, true]);
+        let other = sent(&d, json!({"member": false, "stars": 2})).unwrap_err();
+        assert_eq!(other.iter().map(|f| f.field.as_str()).collect::<Vec<_>>(), ["why"]);
+    }
+
+    #[test]
+    fn an_ending_is_chosen_by_score() {
+        let rows: Vec<Map<String, Value>> = json!([
+            {"key": "q1", "label": "2+2", "question_type": "number", "correct_answer": 4, "points": 3},
+            {"key": "q2", "label": "Capital", "question_type": "short_text", "correct_answer": ["Paris"], "points": 2},
+            {"key": "p2", "label": "More", "question_type": "page_break", "jump_rules": [{"if": "score < 3.0", "to": "retry"}]},
+            {"key": "q3", "label": "Bonus", "question_type": "number", "required": true},
+            {"key": "great", "label": "Well done", "question_type": "ending", "visible_if": "score >= 5.0"},
+            {"key": "fine", "label": "Thanks", "question_type": "ending"},
+            {"key": "retry", "label": "Try again", "question_type": "ending"}
+        ])
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_object().unwrap().clone())
+        .collect();
+        let (d, errors) = Definition::parse(&rows, chrono_tz::UTC, true);
+        assert!(errors.is_empty(), "{errors:?}");
+        let low = sent(&d, json!({"q1": 5, "q2": "Paris"})).unwrap();
+        assert_eq!((low.ending.as_deref(), low.score), (Some("retry"), Decimal::TWO), "jumped past the required bonus");
+        let top = sent(&d, json!({"q1": 4, "q2": "paris", "q3": 1})).unwrap();
+        assert_eq!((top.ending.as_deref(), top.score), (Some("great"), Decimal::from(5)));
+        let mid = sent(&d, json!({"q1": 4, "q2": "Rome", "q3": 1})).unwrap();
+        assert_eq!(mid.ending.as_deref(), Some("fine"), "the first ending whose condition holds");
+        assert_eq!(grade(&d, &top, None).score, top.score, "the walk counts as grading does");
+    }
+
+    #[test]
+    fn formula_vectors_match_the_page() {
+        // The same cases the page's formula.ts is tested on (ui/src/formula.vectors.json).
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../ui/src/formula.vectors.json")).unwrap();
+        for c in cases {
+            let row = c["row"].as_object().unwrap().clone();
+            let f = ferrum_calc::formula::Formula::parse(c["formula"].as_str().unwrap(), &|n: &str| Ok(n.to_string())).unwrap();
+            let got = f.eval(&row).map(|d| {
+                d.round_dp_with_strategy(c["decimals"].as_u64().unwrap() as u32, rust_decimal::RoundingStrategy::MidpointAwayFromZero).normalize().to_string()
+            });
+            assert_eq!(got.as_deref(), c["value"].as_str(), "{c}");
+        }
     }
 }

@@ -16,6 +16,7 @@ import { type Draft, draftOf, dirty as differs, type Fields, type FormDoc, patch
 import type { Receipt } from "./model";
 import { Runner } from "./Runner";
 import { Settings, Seg } from "./Settings";
+import { languagesOf, missingIn, Translate } from "./Translate";
 import { copy, linkOf, Share } from "./Share";
 
 const key = (id: string) => ["forms", "doc", id];
@@ -24,7 +25,7 @@ const staleList = (qc: ReturnType<typeof useQueryClient>) => {
   void qc.invalidateQueries({ queryKey: ["forms", "list"] });
   void qc.invalidateQueries({ queryKey: ["forms", "overview"] });
 };
-type TabId = "questions" | "settings" | "share";
+type TabId = "questions" | "settings" | "translate" | "share";
 
 const basics = (f: Fields): Basics => ({ title: f.title, description: f.description, kind: f.kind, access: f.access, anonymous: f.anonymous, closes_at: f.closes_at, accent_color: f.accent_color, logo: f.logo, layout: f.layout });
 
@@ -66,7 +67,7 @@ function BuilderPage({ doc }: { doc: FormDoc }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
-  const tab: TabId = sp.get("tab") === "settings" ? "settings" : sp.get("tab") === "share" ? "share" : "questions";
+  const tab: TabId = (["settings", "translate", "share"] as const).find((x) => x === sp.get("tab")) ?? "questions";
   const preview = sp.get("preview") === "1";
   const status: Status = doc.status ?? "Draft";
 
@@ -348,6 +349,9 @@ function BuilderPage({ doc }: { doc: FormDoc }) {
             tabs={[
               { id: "questions", label: <>{tr("Questions")}{answerableCount ? <span className="fm-count">{answerableCount}</span> : null}</> },
               { id: "settings", label: <>{tr("Settings")}{settingProblems ? <span className="tab-errors">{settingProblems}</span> : null}</> },
+              ...(languagesOf(f.languages).length
+                ? [{ id: "translate", label: <>{tr("Translate")}{languagesOf(f.languages).some((c) => missingIn(f.translations[c], f, draft.rows)) ? <span className="tab-errors">!</span> : null}</> }]
+                : []),
               { id: "share", label: tr("Share") },
             ]}
           />
@@ -401,6 +405,7 @@ function BuilderPage({ doc }: { doc: FormDoc }) {
               />
             )}
             {tab === "settings" && <Settings fields={f} set={setFields} rows={draft.rows} formId={doc.id} errors={no?.fields ?? {}} />}
+            {tab === "translate" && <Translate fields={f} set={setFields} rows={draft.rows} />}
             {tab === "share" && (
               <Share
                 formId={doc.id}

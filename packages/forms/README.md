@@ -263,6 +263,54 @@ averages are exact decimals rounded half away from zero to 2 places.
 | `form_question_summary` | Form Response | `form` (required), `from_date`, `to_date` | each question (answered) then its options, values, statistics (NPS, averages) |
 | `form_response_trend` | Form Response | `form` (required), `from_date`, `to_date` (default: last 30 days) | responses per workspace day |
 
+### More respondent routes
+
+| Route | What |
+|---|---|
+| `GET /f/{slug}?lang=&i=&resume=` | The form in a language it offers (`lang`, else the browser's `Accept-Language`); a survey invitation's link (`i`: its person's language and prefilled answers, whether it was answered); a draft's answers (`resume`). |
+| `POST /f/{slug}/responses` | Also takes `language`, `invitation` (the invitation's link token) and `draft` (the draft these answers finish: deleted with the response, in one transaction). The receipt carries `edit_token` when the form lets people change a response. |
+| `PUT /f/{slug}/draft` | `{token, draft?, revision?, answers, page?, hidden?, email?}`: keeps unfinished answers, each checked alone (an invalid one is dropped, files are never kept). The resume token comes back once and is kept only hashed. Two tabs saving one draft are told apart by `revision` (409). At most Forms Settings' `drafts_per_hour` per address; the link is mailed once a day per address and form. |
+| `GET` and `PUT /f/{slug}/edit/{token}` | The response a respondent may change (`allow_edit`: never, until the form closes, or for `edit_days`): the same checks as a new response, the answers replaced kept as a revision, a quiz graded again, the ending chosen again. Two changes at once: one wins, the other is told (409). A record already made from the response is not changed, and the answer says so. No drafts and no changes on anonymous forms, and none on forms with a file question. |
+
+A signed-in customer of the workspace is served exactly as anyone is: the link's token is the right, and nothing about the person
+is read from the session.
+
+## Calculations, endings and piping
+
+A `calculated` question works out its answer from earlier ones in exact decimals (`ferrum_calc` formulas: `[price] * [quantity]`,
+`round`, `abs`, `min`, `max`, `coalesce`), reading a choice's `option_values` and, in a quiz, `[score]`; the respondent never sends it
+(a value sent for one is refused). A page break's `jump_rules` send the respondent forward to a later page break or an `ending`
+(only forward, checked when the form is saved); the first ending reached, else the first whose `visible_if` holds, is stored in
+the response's `ending`. Texts show earlier answers with `{{key}}`, `{{score}}` and `{{hidden.key}}`: plain text on the page,
+escaped in mail, and never in an ending's address.
+
+## Languages
+
+`languages` lists the other languages a form offers and `translations` holds each one's texts (title, description, thank-you
+message, and each question's label, help, options and grid rows). What a respondent sends is the form's own option value whatever
+language was shown, so answers, results and records read alike. A published form needs every text in each language.
+
+## Results: filters, cross-tabs and exports
+
+The Results operation (`forms.form.results`, also `GET .../summary`) takes a date span, a filter (a JSON list of conditions on
+answers, or on the form's hidden and group fields: `eq`, `ne`, `in`, `gte`, `lte`, `answered`) and a cross-tab (`rows`, `columns`;
+each choice of a multi-select counts once). The Export operation (`forms.form.export`, also `export.csv` and `export.xlsx`)
+stores a file on the form; its cells are numbers or text, never formulas. An anonymous form shows no filtered result or cross-tab
+cell of fewer responses than Forms Settings' `anonymous_min_group` (5), and its export takes no filter.
+
+## Surveys other apps send
+
+Another app (Helpdesk when a ticket is solved, HR for an engagement cycle) calls `forms.form.send_survey` through the gate with its
+own key: one invitation per form, event and person (a repeat answers `Already`), a cooldown per person (`Cooling`), a link signed
+with Forms' key (`invitation-links`) that opens the form and is answered once, delivered by the platform's message path or returned
+(`delivery: Link`). When it is answered the caller hears the `survey_answered` event: ids, the form's metric (NPS, CSAT or CES) and
+its score, never an answer. On an anonymous survey the response keeps only the groups the invitation named (the form's
+`group_fields`: department, location), the invitation is not changed when answered ("has answered" is a claim in `forms_claim` that
+has no time and no response), reminders go to every invitation, and no event tells who answered. That covers everyone using
+Ferrum (people, agents, API keys, exports, reports, the audit trail); it does not cover someone with direct access to the database
+or the servers' logs, where the claim and the response are written by one transaction and request logs carry times. Free-text
+answers can identify their writer.
+
 ## After a response
 
 When a response commits, an outbox sink (at least once, idempotent: claimed in the same
@@ -275,13 +323,14 @@ are the Mail app's; a mail the Mail app refuses is logged and does not undo the 
 
 Every minute (`maintenance`, one replica at a time), per workspace with Forms: mark Published
 forms past `closes_at` Closed (500 per round), delete spam older than `spam_retention_days` (200
-per round), forget autoresponse limits older than two days. Each step is idempotent; a failing
+per round), delete drafts past `draft_days` (200 per round), send, expire and remind survey invitations (100 per round each),
+forget autoresponse limits older than two days. Each step is idempotent; a failing
 workspace or step does not stop the others.
 
 ## Keys
 
 Sessions, result links and prefill links are HMAC-SHA256 under keys derived from Forms' own key in the platform's
-vault for their purpose (`form-sessions`, `result-links`, `prefill-links`), the address hashes under `address-hashes`;
+vault for their purpose (`form-sessions`, `result-links`, `prefill-links`, `edit-links`, `invitation-links`), the address hashes under `address-hashes`;
 each is made when needed and kept nowhere (`src/keys.rs`). What is signed names the version of Forms' key it came from;
 what names none is refused like any other malformed token. While the vault is closed, Forms neither signs nor checks
 them (`503`, "its keys are unavailable").

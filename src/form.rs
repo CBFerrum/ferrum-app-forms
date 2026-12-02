@@ -93,6 +93,11 @@ impl FormView {
         hidden_keys(&self.doc)
     }
 
+    /// The groups an anonymous survey's invitations may fill (`group_fields`, comma-separated keys).
+    pub fn group_keys(&self) -> Vec<String> {
+        s(&self.doc, "group_fields").unwrap_or_default().split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect()
+    }
+
     pub fn flag(&self, k: &str) -> bool {
         b(&self.doc, k)
     }
@@ -117,17 +122,25 @@ impl FormView {
     /// The definition respondents get: questions with their rules, never quiz points, correct
     /// answers, owners, recipients or mappings.
     pub fn public(&self) -> Value {
+        self.public_in(None)
+    }
+
+    /// The definition in `lang` (one of the form's `languages`; `None`: its own).
+    pub fn public_in(&self, lang: Option<&str>) -> Value {
         json!({
             "slug": self.slug,
-            "title": self.title,
-            "description": self.text("description"),
+            "title": crate::lang::text(self, "title", lang).unwrap_or_else(|| self.title.clone()),
+            "description": crate::lang::text(self, "description", lang),
+            "language": lang,
+            "languages": crate::lang::languages(self),
             "kind": self.text("kind").unwrap_or("Form"),
             "access": if self.internal { "Internal" } else { "Public" },
             "anonymous": self.anonymous,
+            "allow_save": crate::site::saves(self),
             "closes_at": self.closes_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
             "theme": {"accent_color": self.text("accent_color"), "logo": self.text("logo")},
             "layout": if self.text("layout") == Some("One question at a time") { "single" } else { "pages" },
-            "questions": self.def.questions.iter().map(|q| q.public()).collect::<Vec<_>>(),
+            "questions": self.def.questions.iter().map(|q| crate::lang::question(self, q, lang)).collect::<Vec<_>>(),
         })
     }
 }
@@ -204,6 +217,22 @@ fn settings_errors(v: &FormView) -> Vec<FieldError> {
             }
         }
     }
+    // Drafts and edits keep what a person typed under a link only they hold: not on a form that keeps no person.
+    if v.anonymous && v.flag("allow_save") {
+        e.push(FieldError::new("allow_save", "anonymous forms keep no unfinished answers: a draft is tied to the link it was saved under"));
+    }
+    match v.text("allow_edit") {
+        Some("Until Closed" | "For Days") if v.anonymous => {
+            e.push(FieldError::new("allow_edit", "anonymous forms cannot be changed after sending: a response and its link would name each other"))
+        }
+        Some("Until Closed" | "For Days") if v.def.questions.iter().any(|q| q.kind == Kind::File) => {
+            e.push(FieldError::new("allow_edit", "a form with a file question cannot be changed after sending: its files are kept as they were sent"))
+        }
+        Some("For Days") if v.doc.get("edit_days").and_then(Value::as_i64).is_none() => {
+            e.push(FieldError::new("edit_days", "say how many days after sending a response may be changed"))
+        }
+        _ => {}
+    }
     let mut err = |f: &str, m: &str| e.push(FieldError::new(f, m));
     if v.flag("autoresponder") {
         if v.anonymous {
@@ -218,6 +247,27 @@ fn settings_errors(v: &FormView) -> Vec<FieldError> {
             err("autoresponder_message", "is required for the autoresponse");
         }
     }
+    // Pipes read answers before the text (or any, for texts shown after sending) and the form's hidden fields.
+    let hidden = v.hidden_keys();
+    let all: Vec<&str> = v.def.answerable().map(|q| q.key.as_str()).collect();
+    let mut before: Vec<&str> = Vec::new();
+    for (i, q) in v.def.questions.iter().enumerate() {
+        for (field, text) in [("label", Some(q.label.as_str())), ("help_text", q.help_text.as_deref())] {
+            let readable: &[&str] = if q.kind == Kind::Ending { &all } else { &before };
+            if let Some(Err(m)) = text.map(|t| crate::pipe::check(t, readable, &hidden)) {
+                e.push(FieldError::new(field, m).in_row("questions", i));
+            }
+        }
+        if q.kind.answerable() {
+            before.push(&q.key);
+        }
+    }
+    for field in ["confirmation_message", "autoresponder_subject", "autoresponder_message"] {
+        if let Some(Err(m)) = v.text(field).map(|t| crate::pipe::check(t, &all, &hidden)) {
+            e.push(FieldError::new(field, m));
+        }
+    }
+    let mut err = |f: &str, m: &str| e.push(FieldError::new(f, m));
     if v.status == "Published" {
         if v.def.answerable().next().is_none() {
             err("questions", "add at least one question before publishing");
@@ -385,11 +435,29 @@ impl DocHook for FormHook {
         let view = FormView::from_doc(doc.clone(), zone(&hc.ctx.schema.timezone))?;
         let mut errors = view.def_errors.clone();
         errors.extend(settings_errors(&view));
+        errors.extend(crate::lang::check(&view));
         for k in view.hidden_keys() {
             if !valid_key(&k) {
                 errors.push(FieldError::new("hidden_fields", format!("'{k}' is not a key: a-z, 0-9 and _, starting with a letter")));
             } else if view.def.question(&k).is_some() {
                 errors.push(FieldError::new("hidden_fields", format!("'{k}' is a question's key already")));
+            }
+        }
+        for k in view.group_keys() {
+            if !valid_key(&k) {
+                errors.push(FieldError::new("group_fields", format!("'{k}' is not a key: a-z, 0-9 and _, starting with a letter")));
+            } else if view.def.question(&k).is_some() || view.hidden_keys().contains(&k) {
+                errors.push(FieldError::new("group_fields", format!("'{k}' is a question's or a hidden field's key already")));
+            }
+        }
+        if let (Some(metric @ ("NPS" | "CSAT" | "CES")), key) = (view.text("survey_metric"), view.text("metric_question")) {
+            match key.and_then(|k| view.def.question(k)) {
+                None => errors.push(FieldError::new("metric_question", format!("choose the question the {metric} is read from"))),
+                Some(q) if metric == "NPS" && q.kind != Kind::Nps => errors.push(FieldError::new("metric_question", "the NPS is read from an NPS question")),
+                Some(q) if metric != "NPS" && q.kind != Kind::Rating => {
+                    errors.push(FieldError::new("metric_question", "CSAT and CES are read from a rating question"))
+                }
+                _ => {}
             }
         }
         if let Some(check) = s(doc, "extra_check")
@@ -592,6 +660,41 @@ impl DocHook for FormHook {
                 copy.insert("title".into(), json!(title));
                 let created = hc.kernel.insert_tx(hc.ctx, hc.tx, "Form", copy).await?;
                 Ok(Some(json!({"entity": "Form", "id": created.get("id"), "slug": created.get("slug")})))
+            }
+            "send_survey" => {
+                let view = FormView::from_doc(doc.clone(), zone(&hc.ctx.schema.timezone))?;
+                // Forms' key and the page's address are asked for beside the action's transaction (the vault and the
+                // workspace's link host answer on connections of their own), as `prefill_link` does.
+                let key = crate::keys::current(hc.kernel, hc.ctx.tenant, crate::keys::INVITATIONS).await?;
+                let base = crate::site::page_link(hc.kernel, hc.ctx.tenant, &view.slug, "?i=").await?;
+                Ok(Some(crate::invitation::send(hc.kernel, hc.ctx, hc.tx, &view, params, &base, &key).await?))
+            }
+            "results" => {
+                let text = |k: &str| params.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+                let span = crate::analytics::Span::parse(text("from"), text("to"))?;
+                let cross = match (text("rows"), text("columns")) {
+                    (Some(r), Some(c)) => Some((r, c)),
+                    (None, None) => None,
+                    _ => return Err(Error::field("columns", "give both the rows and the columns of a cross-tab")),
+                };
+                Ok(Some(crate::analytics::summary(hc.kernel, hc.ctx, hc.tx, form, span, text("filter"), cross).await?))
+            }
+            "export" => {
+                let text = |k: &str| params.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+                let xlsx = match text("format").unwrap_or("xlsx") {
+                    "xlsx" => true,
+                    "csv" => false,
+                    _ => return Err(Error::field("format", "use xlsx or csv")),
+                };
+                let span = crate::analytics::Span::parse(text("from"), text("to"))?;
+                let (bytes, rows, truncated) =
+                    crate::analytics::export_file(hc.kernel, hc.ctx, hc.tx, form, span, text("status"), text("filter"), xlsx).await?;
+                let (ext, content_type) = if xlsx { ("xlsx", crate::site::XLSX_TYPE) } else { ("csv", "text/csv; charset=utf-8") };
+                let name = format!("{}-responses.{ext}", s(doc, "slug").unwrap_or("form"));
+                // ponytail: the file is stored beside the action's transaction (the store takes a connection of its own);
+                // one the action then rolls back leaves a file nothing names, as the platform's own documents do.
+                let stored = hc.kernel.store_file(hc.ctx, Some(("Form", form)), &name, content_type, &bytes).await?;
+                Ok(Some(json!({"file": stored.get("url"), "rows": rows, "truncated": truncated})))
             }
             "allow_embedding" => {
                 let view = FormView::from_doc(doc.clone(), zone(&hc.ctx.schema.timezone))?;

@@ -306,6 +306,9 @@ const chars = (s: string) => [...s].length;
 
 export interface Vars {
   answers: Val;
+  /** A quiz's points so far. The page never knows them (correct answers stay on the server), so a condition reading
+   *  `score` is left to the server: undefined here. */
+  score?: number;
   today: string;
   now: string;
 }
@@ -333,6 +336,10 @@ function run(n: Node, vars: Vars, scope: Scope): R {
       if (n.name === "answers") return vars.answers;
       if (n.name === "today") return vars.today;
       if (n.name === "now") return vars.now;
+      if (n.name === "score") {
+        if (vars.score === undefined) throw new Unsupported("score");
+        return new Dbl(vars.score);
+      }
       return fail(tr("undeclared reference to '{name}'", { name: n.name }));
     }
     case "sel": {

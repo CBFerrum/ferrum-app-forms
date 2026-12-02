@@ -4,7 +4,7 @@
 // judge; this is the same checking early, on the card the mistake is on. Pure, so it is tested.
 
 import { answerKeys, compile } from "./cel";
-import { answerable, gradable, hasOptions, type Kind, KINDS, LIKERT_DEFAULT, type Layout, type PForm, type PQuestion } from "./model";
+import { answerable, gradable, hasOptions, type Kind, KINDS, LIKERT_DEFAULT, type Layout, type PForm, type PQuestion, sent } from "./model";
 import { t } from "@ferrum/client";
 
 /** A question row of the Form (`FormQuestion`), as the builder holds it. */
@@ -35,6 +35,16 @@ export interface QRow {
   max_file_mb: number | null;
   points: string;
   correct_answer: unknown;
+  /** calculated: its formula, places kept, shown while answering. */
+  formula: string;
+  decimals: number | null;
+  show_to_respondent: boolean;
+  /** Choices: a number per option, read by formulas ("" for none). */
+  option_values: string[];
+  /** page_break: where to go on, in order. */
+  jump_rules: { if: string; to: string }[];
+  /** ending: where respondents go after it. */
+  redirect_url: string;
 }
 
 export const uid = (): string => (typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `u${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`);
@@ -128,6 +138,12 @@ export function blankRow(kind: Kind, rows: QRow[], label = ""): QRow {
     max_file_mb: null,
     points: "",
     correct_answer: null,
+    formula: "",
+    decimals: null,
+    show_to_respondent: true,
+    option_values: [],
+    jump_rules: [],
+    redirect_url: "",
     ...starter(kind),
   };
 }
@@ -175,7 +191,26 @@ export function rowFromDoc(r: Record<string, unknown>): QRow {
     max_file_mb: intOrNull(r.max_file_mb),
     points: str(r.points),
     correct_answer: r.correct_answer ?? null,
+    formula: str(r.formula),
+    decimals: intOrNull(r.decimals),
+    show_to_respondent: r.show_to_respondent !== false,
+    option_values: listOf(r.option_values),
+    jump_rules: jumpsOf(r.jump_rules),
+    redirect_url: str(r.redirect_url),
   };
+}
+
+/** A page break's rules as the server keeps them (a list, or its JSON text). */
+function jumpsOf(v: unknown): { if: string; to: string }[] {
+  let list = v;
+  if (typeof v === "string") {
+    try {
+      list = JSON.parse(v);
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(list) ? list.filter((r) => r && typeof r === "object").map((r) => ({ if: str((r as Record<string, unknown>).if), to: str((r as Record<string, unknown>).to) })) : [];
 }
 
 const nul = <T>(v: T | "" | null | undefined): T | null => (v === "" || v === undefined ? null : v);
@@ -206,6 +241,12 @@ export function rowToDoc(r: QRow): Record<string, unknown> {
     max_file_mb: r.max_file_mb,
     points: nul(r.points),
     correct_answer: r.correct_answer,
+    formula: kind === "calculated" ? nul(r.formula.trim()) : null,
+    decimals: kind === "calculated" ? r.decimals : null,
+    show_to_respondent: kind === "calculated" ? r.show_to_respondent : true,
+    option_values: ["select", "dropdown", "multi_select", "likert"].includes(kind) && r.option_values.some((v) => v.trim()) ? r.option_values.map((v) => v.trim()) : null,
+    jump_rules: kind === "page_break" && r.jump_rules.length ? r.jump_rules : null,
+    redirect_url: kind === "ending" ? nul(r.redirect_url.trim()) : null,
   };
 }
 
@@ -232,6 +273,10 @@ export function changeKind(r: QRow, kind: Kind): QRow {
     allow_prefill: answerable(kind) && !["file", "matrix", "ranking"].includes(kind) ? r.allow_prefill : false,
     points: gradable(kind) ? r.points : "",
     correct_answer: null,
+    formula: kind === "calculated" ? r.formula : "",
+    option_values: ["select", "dropdown", "multi_select", "likert"].includes(kind) ? r.option_values : [],
+    jump_rules: kind === "page_break" ? r.jump_rules : [],
+    redirect_url: kind === "ending" ? r.redirect_url : "",
   };
 }
 
@@ -400,7 +445,7 @@ const textLength = (q: QRow, dflt: number) => q.max_length ?? dflt;
 export function toPublicQuestion(r: QRow): PQuestion {
   const kind = r.question_type;
   const q: PQuestion = { key: r.key, type: kind, label: r.label };
-  if (answerable(kind)) q.required = r.required;
+  if (sent(kind)) q.required = r.required;
   if (r.help_text.trim()) q.help_text = r.help_text.trim();
   const options = kind === "likert" && !r.options.length ? LIKERT_DEFAULT : r.options;
   if (hasOptions(kind) && options.length) q[kind === "matrix" ? "columns" : "options"] = options;
@@ -429,6 +474,14 @@ export function toPublicQuestion(r: QRow): PQuestion {
   if (r.default_value !== null && r.default_value !== undefined && r.default_value !== "") q.default = r.default_value;
   if (r.visible_if.trim()) q.visible_if = r.visible_if.trim();
   if (r.allow_prefill) q.allow_prefill = true;
+  if (kind === "calculated") {
+    q.formula = r.formula.trim();
+    q.decimals = r.decimals ?? 2;
+    q.show_to_respondent = r.show_to_respondent;
+  }
+  if (r.option_values.some((v) => v.trim())) q.option_values = r.option_values.map((v) => v.trim());
+  if (kind === "page_break" && r.jump_rules.length) q.jump_rules = r.jump_rules.filter((j) => j.if.trim() && j.to);
+  if (kind === "ending" && r.redirect_url.trim()) q.redirect_url = r.redirect_url.trim();
   return q;
 }
 

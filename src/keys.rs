@@ -19,6 +19,10 @@ pub const SESSIONS: &str = "form-sessions";
 pub const RESULTS: &str = "result-links";
 /// Signed prefill links.
 pub const PREFILL: &str = "prefill-links";
+/// Links in survey invitations.
+pub const INVITATIONS: &str = "invitation-links";
+/// Links a respondent changes their response by.
+pub const EDITS: &str = "edit-links";
 /// The keyed hashes of senders' IP addresses and of autoresponse addresses.
 pub const HASHES: &str = "address-hashes";
 

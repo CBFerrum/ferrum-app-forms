@@ -48,7 +48,7 @@ fn compatible(q: &Question, f: &FieldDef) -> Result<(), String> {
         F::Phone => q.kind == Kind::Phone,
         F::Url => q.kind == Kind::ShortText,
         F::Int => matches!(q.kind, Kind::Number | Kind::Rating | Kind::Nps),
-        F::Decimal | F::Currency | F::Percent => matches!(q.kind, Kind::Number | Kind::Decimal | Kind::Rating | Kind::Nps),
+        F::Decimal | F::Currency | F::Percent => matches!(q.kind, Kind::Number | Kind::Decimal | Kind::Rating | Kind::Nps | Kind::Calculated),
         F::Date => q.kind == Kind::Date,
         F::Datetime => q.kind == Kind::Datetime,
         F::Check => q.kind == Kind::Checkbox,

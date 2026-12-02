@@ -1,5 +1,5 @@
 //! Upkeep of one workspace with Forms, about once a minute: close forms whose closing time passed, delete
-//! spam older than the retention, forget autoresponse throttles older than two days and response counts per
+//! spam older than the retention and drafts past their days, forget autoresponse throttles older than two days and response counts per
 //! address of past hours. Each step is bounded and idempotent; a failing workspace or step does not stop the others.
 
 use crate::engine;
@@ -10,6 +10,8 @@ use uuid::Uuid;
 /// Spam responses deleted per workspace and round.
 const SPAM_BATCH: i64 = 200;
 const DEFAULT_SPAM_DAYS: i64 = 30;
+/// Drafts deleted per workspace and round.
+const DRAFT_BATCH: i64 = 200;
 
 /// One workspace's round.
 pub async fn run(k: &Kernel, tenant: Uuid) -> Result<()> {
@@ -20,6 +22,10 @@ pub async fn run(k: &Kernel, tenant: Uuid) -> Result<()> {
         ("spam", purge_spam(k, &sys).await),
         ("autoresponses", forget_throttles(k, &sys).await),
         ("rates", forget_rates(k, &sys).await),
+        ("drafts", purge_drafts(k, &sys).await),
+        ("invitations sent", crate::invitation::send_scheduled(k, &sys).await),
+        ("invitations expired", crate::invitation::expire(k, &sys).await),
+        ("reminders", crate::invitation::remind(k, &sys).await),
     ];
     for (step, outcome) in steps {
         match outcome {
@@ -90,6 +96,22 @@ async fn forget_throttles(k: &Kernel, sys: &Ctx) -> Result<u64> {
         .rows_affected();
     tx.commit().await?;
     Ok(n)
+}
+
+/// Drafts past their days go (a bounded round); each is deleted through the engine, so its answers leave with it.
+async fn purge_drafts(k: &Kernel, sys: &Ctx) -> Result<u64> {
+    let mut tx = k.db.tenant_tx(sys.tenant).await?;
+    let old: Vec<Uuid> =
+        sqlx::query_scalar("select id from e_form_draft where tenant_id = $1 and expires_at < now() order by expires_at limit $2 for update skip locked")
+            .bind(sys.tenant)
+            .bind(DRAFT_BATCH)
+            .fetch_all(&mut *tx)
+            .await?;
+    for id in &old {
+        k.delete_tx(sys, &mut tx, "FormDraft", *id, None).await?;
+    }
+    tx.commit().await?;
+    Ok(old.len() as u64)
 }
 
 /// Counts of responses per address of hours gone by: only the current hour limits anything.

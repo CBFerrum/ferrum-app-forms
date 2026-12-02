@@ -6,7 +6,7 @@
        description: "Identifier of the answer (a-z, 0-9 and _, starting with a letter); derived from the label when left empty. Conditions, mappings, prefill and exports use it"}
     - {name: label, type: data, max_length: 500, in_list: true}
     - {name: question_type, type: select, required: true, default: short_text, in_list: true,
-       options: [short_text, long_text, email, phone, number, decimal, date, time, datetime, select, multi_select, checkbox, dropdown, rating, nps, likert, matrix, ranking, file, page_break, statement]}
+       options: [short_text, long_text, email, phone, number, decimal, date, time, datetime, select, multi_select, checkbox, dropdown, rating, nps, likert, matrix, ranking, file, page_break, statement, calculated, ending]}
     - {name: required, type: check, in_list: true}
     - {name: help_text, type: text, max_length: 2000}
     - {name: options, type: json,
@@ -28,6 +28,15 @@
     - {name: accept, type: data, max_length: 300,
        description: "file: allowed extensions, e.g. pdf, png, jpg (default: pdf, images, txt, csv, Office and OpenDocument files)"}
     - {name: max_file_mb, type: int, min: 1, max: 20, description: "file: largest file in MB (default 10)"}
+    - {name: formula, type: data, max_length: 500,
+       description: "calculated: exact arithmetic over earlier answers and the quiz score, e.g. [price] * [quantity] + [delivery]: + - * / ( ), round(x, places), abs, min, max, coalesce. A choice reads its option's value; a multi_select the sum of its chosen options' values; [score] is the quiz's points so far"}
+    - {name: decimals, type: int, min: 0, max: 6, description: "calculated: places kept, rounded half away from zero (default 2)"}
+    - {name: show_to_respondent, type: check, default: true, description: "calculated: shown as respondents answer (a running total); off: kept with the response only"}
+    - {name: option_values, type: json,
+       description: "select, dropdown, multi_select, likert: a number per option, in the options' order (a price, a weight), read by formulas"}
+    - {name: jump_rules, type: json,
+       description: "page_break: a list of {\"if\": CEL condition, \"to\": key}, read in order as the page before it is left; the first that holds goes on at that later page_break or ending. None holds: the next page"}
+    - {name: redirect_url, type: url, max_length: 2000, description: "ending: where respondents go after it (http or https; no answers in it)"}
     - {name: points, type: decimal, min: "0", max: "1000", description: "Quiz: points for a correct answer (default 1 when a correct answer is set)"}
     - {name: correct_answer, type: json,
        description: "Quiz: the correct answer, written like a response (short_text: a text or a list of accepted texts, case-insensitive). Never sent to respondents before they submit"}
@@ -45,6 +54,14 @@
   kind: child
   fields:
     - {name: email, type: email, required: true, in_list: true, description: "Sign-in email of a workspace user who can read the form's responses"}
+
+- name: FormResponseRevision
+  label: Response Revision
+  kind: child
+  fields:
+    - {name: answers, type: json, read_only: true, description: "The answers this revision replaced"}
+    - {name: score, type: decimal, read_only: true}
+    - {name: replaced_at, type: datetime, read_only: true}
 
 - name: Form
   label: Form
@@ -79,6 +96,21 @@
     - {name: min_fill_seconds, type: int, default: 3, min: 0, max: 3600, description: "Responses sent sooner after the form was opened are kept as spam (0 = off)"}
     - {name: proof_of_work, type: check, description: "The respondent's browser does a small proof of work before sending (Forms Settings sets how much); no outside service is called"}
     - {name: extra_check, type: data, max_length: 60, description: "The name of a check this server has (a captcha provider added later) that each public response must pass; empty = none"}
+    - {name: allow_save, type: check, description: "Respondents may keep their answers on the server and come back by a link to finish (files are not kept in a draft). Not on anonymous forms"}
+    - {name: allow_edit, type: select, options: [No, Until Closed, For Days], default: No,
+       description: "Respondents may change their response by the link they get after sending. Not on anonymous forms"}
+    - {name: edit_days, type: int, min: 1, max: 365, description: "For Days: how long after sending a response may be changed"}
+    - {name: group_fields, type: data, max_length: 500,
+       description: "An anonymous survey's groups (department, location): keys an invitation's attributes may fill, so results can be split by them. Never filled from a link; results show no group under Forms Settings' minimum"}
+    - {name: survey_metric, type: select, options: [None, NPS, CSAT, CES], default: None,
+       description: "The score a survey gives back to the record it is about, read from the metric question: NPS 0-10, CSAT and CES the question's own scale"}
+    - {name: metric_question, type: data, max_length: 40, description: "The key of the rating or NPS question the score is read from"}
+    - {name: survey_cooldown_days, type: int, min: 0, max: 3650, description: "A person invited is not invited to this form again within this many days, whatever the event (0 or empty: no wait)"}
+    - {name: invitation_days, type: int, default: 14, min: 1, max: 365, description: "How long an invitation's link works"}
+    - {name: invitation_message, type: text, max_length: 2000, description: "Plain text put in the invitation mail"}
+    - {name: languages, type: data, max_length: 200, description: "Other languages respondents may choose, as codes separated by commas (fr, ar, hi), at most ten. Publishing needs every text in each of them"}
+    - {name: translations, type: json, hidden: true,
+       description: "{language: {title, description, confirmation_message, closed_message, questions: {key: {label, help_text, options, matrix_rows}}}}. Options and rows translate their labels; what respondents choose is kept in the form's own language"}
     - {name: hidden_fields, type: data, max_length: 500,
        description: "Keys a link may pass that respondents do not see (utm_source, utm_campaign, record_id), comma-separated: ?utm_source=mail. Kept with the response and mappable like an answer; a value fills more than a plain data or text field (a choice, a linked record, an owner, a grouped field) only when it came from a signed prefill link"}
     - {name: confirmation_message, type: text, max_length: 2000, description: Shown after a response is sent}
@@ -149,6 +181,56 @@
         effect: transactional_action
         returns: {type: object, properties: {page: {type: string}, origins: {type: array, items: {type: string}}}}
         completion: "The workspace's Embedding for this form's page names exactly these sites; its next answer lets them show it in a frame"
+    - name: send_survey
+      label: Send a Survey
+      permission: write
+      hidden: true
+      condition: "doc.status == 'Published'"
+      params:
+        - {name: event_key, type: data, label: Event, required: true, description: "What the survey is about, as the caller names it (ticket-solved:<id>:<n>): one invitation per event and person"}
+        - {name: recipient_email, type: data, label: Email, description: "Who is asked: an address (or a user)"}
+        - {name: recipient_user, type: data, label: User, description: "The id of a workspace person, instead of an address"}
+        - {name: recipient_name, type: data, label: Name}
+        - {name: language, type: data, label: Language, description: "A language the form offers"}
+        - {name: subject_entity, type: data, label: About Entity, description: "The kind of record the survey is about (Ticket)"}
+        - {name: subject_id, type: data, label: About Record, description: "The id of that record"}
+        - {name: delivery, type: data, label: Delivery, description: "Email (default: Forms mails the link) or Link (the answer carries it back)"}
+        - {name: send_at, type: data, label: Send At, description: "When to send (RFC 3339); empty: now"}
+        - {name: attributes, type: text, label: Groups, description: "A JSON object of the form's group or hidden fields (department, location) copied onto the response, never the person"}
+        - {name: prefill, type: text, label: Prefill, description: "A JSON object of answers to show filled (not on an anonymous form)"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {invitation: {type: ["string", "null"], format: uuid, x-ferrum-link: FormInvitation}, status: {type: string, enum: [Scheduled, Sent, Already, Cooling]}, link: {type: ["string", "null"]}}}
+        completion: "The invitation exists and its mail is queued (or it waits for its time), or its link is returned; a second call for the same event and person answers Already, and a person asked lately is not asked again within the form's cooldown"
+    - name: results
+      label: Results
+      permission: read
+      read_only: true
+      hidden: true
+      params:
+        - {name: from, type: data, label: From, description: "First day counted (YYYY-MM-DD); empty: from the start"}
+        - {name: to, type: data, label: To, description: "Last day counted; empty: up to now"}
+        - {name: filter, type: text, label: Filter, description: "Only responses meeting every condition: a JSON list such as [{\"key\": \"country\", \"op\": \"eq\", \"value\": \"IN\"}] (op: eq, ne, in, gte, lte, answered; at most 10)"}
+        - {name: rows, type: data, label: Cross-tab Rows, description: "The key of a choice, rating or yes/no question to count down the side; with columns"}
+        - {name: columns, type: data, label: Cross-tab Columns, description: "The key of the question to count across the top"}
+      contract:
+        effect: query
+        returns: {type: object, properties: {responses: {type: ["integer", "null"]}, suppressed: {type: boolean}, questions: {type: array}, crosstab: {type: ["object", "null"]}}}
+        completion: "Nothing changes; the numbers cover the responses the caller may read, and an anonymous form shows no group under its minimum"
+    - name: export
+      label: Export Responses
+      permission: read
+      hidden: true
+      params:
+        - {name: format, type: data, label: Format, description: "xlsx (default) or csv"}
+        - {name: from, type: data, label: From, description: "First day exported (YYYY-MM-DD)"}
+        - {name: to, type: data, label: To, description: "Last day exported"}
+        - {name: status, type: data, label: Status, description: "New, Reviewed or Spam; empty: all but spam"}
+        - {name: filter, type: text, label: Filter, description: "As in Results; an anonymous form's export takes none"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {file: {type: string}, rows: {type: integer}, truncated: {type: boolean}}}
+        completion: "The file is stored on the form and its address returned; the caller needs the right to export responses"
     - name: prefill_link
       label: Make a Prefilled Link
       permission: write
@@ -163,13 +245,14 @@
   form:
     - {label: Form, fields: [title, kind, status, slug, owner, description], tab: Form}
     - {label: Questions, fields: [questions], tab: Questions}
-    - {label: Responses, fields: [access, anonymous, opens_at, closes_at, response_limit, one_response_per, email_question, hidden_fields], tab: Settings}
+    - {label: Responses, fields: [access, anonymous, opens_at, closes_at, response_limit, one_response_per, email_question, hidden_fields, group_fields, allow_save, allow_edit, edit_days], tab: Settings}
+    - {label: Survey, collapsible: true, fields: [survey_metric, metric_question, survey_cooldown_days, invitation_days, invitation_message], tab: Settings}
     - {label: Spam Protection, collapsible: true, fields: [min_fill_seconds, proof_of_work, extra_check], tab: Settings}
     - {label: After Responding, fields: [confirmation_message, redirect_url, closed_message, notify_on_response, notify_users], tab: Settings}
     - {label: Autoresponse, collapsible: true, fields: [autoresponder, autoresponder_subject, autoresponder_message], tab: Settings}
     - {label: Quiz, fields: [passing_score, reveal_answers], tab: Settings, visible_if: "doc.kind == 'Quiz'"}
     - {label: Create Records, collapsible: true, fields: [target_entity, field_map], tab: Settings}
-    - {label: Look, collapsible: true, fields: [layout, brand, accent_color, logo, published_at], tab: Settings}
+    - {label: Look, collapsible: true, fields: [layout, brand, accent_color, logo, languages, published_at], tab: Settings}
   list: {columns: [title, kind, status, slug], sort: title asc}
 
 - name: FormResponse
@@ -204,13 +287,22 @@
     - {name: completion_seconds, type: int, read_only: true, description: From opening the form to sending it}
     - {name: ip_hash, type: data, read_only: true, hidden: true, max_length: 64, description: "Keyed hash of the sender's IP address (never the address)"}
     - {name: spam_reason, type: data, read_only: true, max_length: 200}
+    - {name: ending, type: data, read_only: true, max_length: 40, description: "The key of the ending the respondent reached"}
+    - {name: language, type: data, read_only: true, max_length: 20, description: "The language the form was shown in; empty: the form's own, and always on an anonymous form"}
+    - {name: invitation, type: link, to: FormInvitation, read_only: true, on_delete: set_null, description: "The survey invitation this answers; never set on an anonymous form"}
+    - {name: subject_entity, type: data, read_only: true, max_length: 63, in_filter: true, description: "The kind of record a survey was about"}
+    - {name: subject_id, type: data, read_only: true, max_length: 36}
+    - {name: metric_score, type: decimal, read_only: true, description: "The score the form's metric question gave (NPS 0-10; CSAT and CES the question's scale)"}
     - {name: record_entity, type: data, read_only: true, max_length: 63, label: Created Record Type}
     - {name: record_id, type: data, read_only: true, max_length: 36, label: Created Record}
     - {name: record_error, type: text, read_only: true, description: Why the record could not be created}
     - {name: session, type: data, read_only: true, hidden: true, max_length: 64}
     - {name: notified_at, type: datetime, read_only: true, hidden: true}
-  unique: [[form, session]]
-  indexes: [[form, submitted_at], [form, status]]
+    - {name: revision, type: int, read_only: true, description: "How many times the respondent changed it (by its edit link); 0 or empty: never"}
+    - {name: edited_at, type: datetime, read_only: true}
+    - {name: revisions, type: table, of: FormResponseRevision, description: "The answers each change replaced"}
+  unique: [[form, session], [form, invitation]]
+  indexes: [[form, submitted_at], [form, status], [subject_entity, subject_id]]
   actions:
     - name: mark_reviewed
       label: Mark Reviewed
@@ -271,6 +363,10 @@
     - {name: confirmation_message, type: text, max_length: 2000}
     - {name: passing_score, type: percent, min: "0", max: "100"}
     - {name: reveal_answers, type: check}
+    - {name: anonymous, type: check, description: "Surveys: the form made keeps no person with an answer"}
+    - {name: group_fields, type: data, max_length: 500, description: "An anonymous survey's groups (department, location)"}
+    - {name: survey_metric, type: select, options: [None, NPS, CSAT, CES], default: None}
+    - {name: metric_question, type: data, max_length: 40}
   actions:
     - name: use_template
       label: Use This Template
@@ -283,6 +379,70 @@
         completion: "A Draft form with the template's questions exists, owned by the caller"
   list: {columns: [template_name, kind, description], sort: template_name asc}
 
+- name: FormDraft
+  label: Form Draft
+  label_plural: Form Drafts
+  kind: master
+  module: forms
+  icon: file-pen
+  title_field: form
+  description: "A respondent's unfinished answers, kept so they can come back by their link and finish. Not a response: never counted, never followed up. Deleted when they send, and after Forms Settings' draft days."
+  fields:
+    - {name: form, type: link, to: Form, required: true, read_only: true, on_delete: cascade, in_list: true, in_filter: true}
+    - {name: token_hash, type: data, unique: true, read_only: true, hidden: true, max_length: 64, description: "SHA-256 of the link's secret; the secret itself is kept nowhere"}
+    - {name: answers, type: json, read_only: true}
+    - {name: hidden, type: json, read_only: true}
+    - {name: page, type: data, read_only: true, max_length: 40, description: "The page the respondent was on"}
+    - {name: email, type: email, read_only: true, description: "Where the link to finish was sent, when they asked"}
+    - {name: respondent_user, type: data, read_only: true, max_length: 36}
+    - {name: revision, type: int, read_only: true}
+    - {name: expires_at, type: datetime, read_only: true, in_list: true}
+  indexes: [[form, expires_at]]
+  list: {columns: [form, expires_at], sort: expires_at desc}
+
+- name: FormInvitation
+  label: Survey Invitation
+  label_plural: Survey Invitations
+  kind: master
+  module: forms
+  icon: send
+  title_field: form_title
+  owner_fields: [form_owner]
+  description: "One person asked to answer a survey about one event. Made by the Send a Survey operation, one per form, event and person; its link is signed. On an anonymous survey it is never changed when answered."
+  fields:
+    - {name: form, type: link, to: Form, required: true, read_only: true, on_delete: cascade, in_list: true, in_filter: true}
+    - {name: form_title, type: data, read_only: true, max_length: 200}
+    - {name: form_owner, type: email, read_only: true, hidden: true}
+    - {name: event_key, type: data, required: true, read_only: true, max_length: 200, in_list: true, description: "The event, as the caller names it (ticket-solved:<id>:<n>)"}
+    - {name: recipient_key, type: data, required: true, read_only: true, hidden: true, max_length: 300, description: "email:<lower-case address> or user:<id>"}
+    - {name: recipient_email, type: email, read_only: true, in_list: true}
+    - {name: recipient_name, type: data, read_only: true, max_length: 200}
+    - {name: recipient_user, type: data, read_only: true, max_length: 36}
+    - {name: language, type: data, read_only: true, max_length: 20}
+    - {name: subject_entity, type: data, read_only: true, max_length: 63, in_filter: true}
+    - {name: subject_id, type: data, read_only: true, max_length: 36}
+    - {name: delivery, type: select, options: [Email, Link], default: Email, read_only: true}
+    - {name: status, type: select, options: [Scheduled, Sent, Answered, Cancelled, Expired], read_only: true, in_list: true, in_filter: true,
+       description: "An anonymous survey's invitations never show Answered"}
+    - {name: send_at, type: datetime, read_only: true}
+    - {name: sent_at, type: datetime, read_only: true}
+    - {name: expires_at, type: datetime, read_only: true}
+    - {name: attributes, type: json, read_only: true, description: "Groups results may be split by (department, location): copied onto the response, never the person"}
+    - {name: prefill, type: json, read_only: true, hidden: true}
+    - {name: reminders_sent, type: int, read_only: true, hidden: true}
+  unique: [[form, event_key, recipient_key]]
+  indexes: [[status, send_at], [subject_entity, subject_id], [form, recipient_key]]
+  actions:
+    - name: withdraw
+      label: Cancel
+      permission: write
+      condition: "doc.status == 'Scheduled' || doc.status == 'Sent'"
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {status: {type: string}}}
+        completion: "The invitation's link no longer opens the form and it is never reminded"
+  list: {columns: [form, event_key, recipient_email, status, expires_at], sort: created_at desc}
+
 - name: FormsSettings
   label: Forms Settings
   kind: settings
@@ -290,4 +450,7 @@
   fields:
     - {name: spam_retention_days, type: int, default: 30, min: 1, max: 3650, description: Responses marked as spam are deleted after this many days}
     - {name: responses_per_hour, type: int, default: 30, min: 0, max: 100000, description: "Public responses one network address may send to one form in an hour (0 = no limit)"}
+    - {name: anonymous_min_group, type: int, default: 5, min: 3, max: 100, description: "An anonymous form's filtered results and cross-tabs show no group of fewer responses than this"}
+    - {name: draft_days, type: int, default: 30, min: 1, max: 365, description: "Unfinished answers kept for respondents are deleted after this many days"}
+    - {name: drafts_per_hour, type: int, default: 20, min: 0, max: 100000, description: "Drafts one network address may save to one form in an hour (0 = no limit)"}
     - {name: proof_of_work_bits, type: int, default: 18, min: 8, max: 26, description: "How much work a form asking for proof of work wants: each bit doubles it (18 is about a quarter of a second in a browser)"}

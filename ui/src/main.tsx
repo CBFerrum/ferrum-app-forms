@@ -34,6 +34,7 @@ mountApp({
   routes: [
     // The pages anyone with a link opens.
     { path: "f/:tenant/:slug", lazy: () => import("./Respond").then((m) => ({ Component: m.RespondPage })), errorElement: <RouteError />, hydrateFallbackElement: opening },
+    { path: "f/:tenant/:slug/edit/:token", lazy: () => import("./Edit").then((m) => ({ Component: m.EditPage })), errorElement: <RouteError />, hydrateFallbackElement: opening },
     { path: "f/:tenant/:slug/result/:token", lazy: () => import("./Respond").then((m) => ({ Component: m.ResultPage })), errorElement: <RouteError />, hydrateFallbackElement: opening },
     {
       path: "/",
@@ -46,6 +47,7 @@ mountApp({
         { path: "new", lazy: () => import("./New").then((m) => ({ Component: m.New })) },
         { path: "b/:id", lazy: () => import("./Builder").then((m) => ({ Component: m.BuilderRoute })) },
         { path: "b/:id/results", lazy: () => import("./Results").then((m) => ({ Component: m.ResultsRoute })) },
+        { path: "b/:id/invitations", lazy: () => import("./Invitations").then((m) => ({ Component: m.InvitationsRoute })) },
         { path: "response/:id", lazy: () => import("./Results").then((m) => ({ Component: m.ResponseRoute })) },
         // A response in the records list opens where its answers can be read.
         { path: "e/FormResponse/:id", lazy: () => import("./Results").then((m) => ({ Component: m.ResponseRoute })) },
