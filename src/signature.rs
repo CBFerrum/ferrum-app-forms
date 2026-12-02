@@ -232,7 +232,8 @@ pub async fn tell_owner(sys: &Ctx, tx: &mut Tx, form: &FormView, resp: &Doc) -> 
     let how = if s(resp, "signature_status") == Some("Expired") { "was not signed in time" } else { "was not signed" };
     let title: String = format!("A response to {} {how}", form.title).chars().take(200).collect();
     let body = format!("{}: no record was made from it.", s(resp, "number").unwrap_or_default());
-    notify::send(tx, sys.tenant, user, &title, Some(&body), Some("FormResponse"), Some(rid)).await
+    notify::send(tx, sys.tenant, user, &title, Some(&body), Some("FormResponse"), Some(rid)).await?;
+    Ok(())
 }
 
 #[cfg(test)]
