@@ -6,7 +6,7 @@
        description: "Identifier of the answer (a-z, 0-9 and _, starting with a letter); derived from the label when left empty. Conditions, mappings, prefill and exports use it"}
     - {name: label, type: data, max_length: 500, in_list: true}
     - {name: question_type, type: select, required: true, default: short_text, in_list: true,
-       options: [short_text, long_text, email, phone, number, decimal, date, time, datetime, select, multi_select, checkbox, dropdown, rating, nps, likert, matrix, ranking, file, page_break, statement, calculated, ending]}
+       options: [short_text, long_text, email, phone, number, decimal, date, time, datetime, select, multi_select, checkbox, dropdown, rating, nps, likert, matrix, ranking, file, page_break, statement, calculated, ending, signature]}
     - {name: required, type: check, in_list: true}
     - {name: help_text, type: text, max_length: 2000}
     - {name: options, type: json,
@@ -301,6 +301,10 @@
     - {name: revision, type: int, read_only: true, description: "How many times the respondent changed it (by its edit link); 0 or empty: never"}
     - {name: edited_at, type: datetime, read_only: true}
     - {name: revisions, type: table, of: FormResponseRevision, description: "The answers each change replaced"}
+    - {name: signature_status, type: select, options: [Pending, Signed, Declined, Expired], read_only: true, in_filter: true,
+       description: "A signature question: waiting for the respondent to sign, signed, or ended without it (withdrawn, declined or not signed in time). Nothing follows a response (its record, its notices) until it is signed"}
+    - {name: signature_ref, type: data, read_only: true, max_length: 36, description: "The Sign request that asks the respondent to sign"}
+    - {name: signed_document, type: attach, read_only: true, description: "The sealed PDF Sign made, copied here when the respondent has signed"}
   unique: [[form, session], [form, invitation]]
   indexes: [[form, submitted_at], [form, status], [subject_entity, subject_id]]
   actions:
@@ -343,6 +347,7 @@
     - {label: Response, fields: [form, status, source, submitted_at, completion_seconds, respondent_email, respondent_name]}
     - {label: Answers, fields: [answers, hidden]}
     - {label: Quiz, fields: [score, max_score, quiz_result], visible_if: "doc.max_score > 0.0"}
+    - {label: Signature, fields: [signature_status, signature_ref, signed_document], visible_if: "doc.signature_ref != null"}
     - {label: Follow-up, collapsible: true, fields: [record_entity, record_id, record_error, spam_reason]}
   list: {columns: [number, form, status, respondent_email, submitted_at], sort: submitted_at desc}
 

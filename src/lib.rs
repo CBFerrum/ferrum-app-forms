@@ -28,6 +28,7 @@ mod pipe;
 mod reports;
 mod response;
 mod revise;
+mod signature;
 mod site;
 mod template;
 mod token;
@@ -36,7 +37,7 @@ mod withhold;
 mod xlsx;
 
 use ferrum_domain::reports::ReportSource;
-use ferrum_kernel::{Ctx, HookRegistry, Kernel, Result};
+use ferrum_kernel::{Ctx, DocHook, HookRegistry, Kernel, Result};
 use ferrum_meta::Schema;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -75,6 +76,10 @@ include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 /// This app's manifest (`app.yaml`).
 pub const MANIFEST: &str = include_str!("../app.yaml");
 
+/// The manifest of the connector app with Sign (`connectors/sign/app.yaml`): its package is `forms_sign`, its code this
+/// crate's (`signature.rs`). It ships with Forms.
+pub const CONNECTOR_MANIFEST: &str = include_str!("../connectors/sign/app.yaml");
+
 /// This app's metadata packages, embedded at build time.
 pub fn packages() -> std::result::Result<Vec<ferrum_meta::Package>, ferrum_meta::MetaError> {
     ferrum_meta::catalog::load_embedded(EMBEDDED)
@@ -83,9 +88,12 @@ pub fn packages() -> std::result::Result<Vec<ferrum_meta::Package>, ferrum_meta:
 /// Registers this app's document hooks, its outbox sink and its web endpoints. Call it inside the platform's
 /// registration of the app, `hooks.app("forms", …)`: Forms takes its own vault handle there (its keys, `keys.rs`).
 pub fn register(hooks: &mut HookRegistry) {
-    keys::remember(hooks.vault());
+    let vault = hooks.vault();
+    keys::remember(vault.clone());
+    let form: Arc<dyn DocHook> = Arc::new(form::FormHook);
+    keys::remember_for(&form, vault);
     hooks
-        .register("Form", Arc::new(form::FormHook))
+        .register("Form", form)
         .register("FormResponse", Arc::new(response::ResponseHook))
         .register("FormTemplate", Arc::new(template::TemplateHook))
         .register("FormInvitation", Arc::new(invitation::InvitationHook))
@@ -110,10 +118,18 @@ mod tests {
     fn packages_are_valid() {
         let mut all = ferrum_domain::packages().expect("platform packages");
         all.extend(ferrum_app_erp::packages().expect("ERP's packages"));
+        all.extend(ferrum_app_sign::packages().expect("Sign's packages"));
         all.extend(super::packages().expect("app packages"));
         let catalog = ferrum_meta::Catalog::from_packages(all).unwrap_or_else(|e| panic!("{e}"));
         let schema = ferrum_meta::effective::build(&catalog, &["forms".to_string()], &[], 1).unwrap_or_else(|e| panic!("{e}"));
         assert!(schema.warnings.is_empty(), "{:?}", schema.warnings);
+        // The connector with Sign: its uses are of Sign's operations, at the versions it was built for.
+        let installed = ["forms", "forms_sign", "sign"].map(String::from);
+        let with_sign = ferrum_meta::effective::build(&catalog, &installed, &[], 1).unwrap_or_else(|e| panic!("{e}"));
+        assert!(with_sign.warnings.is_empty(), "{:?}", with_sign.warnings);
+        let uses: Vec<&str> = catalog.package(super::signature::PACKAGE).unwrap().manifest.uses.iter().map(|u| u.capability.as_str()).collect();
+        assert_eq!(uses, ["sign.sign_request.create", "sign.sign_request.signing_link", "sign.sign_request.void"]);
+        assert!(super::CONNECTOR_MANIFEST.contains("packages: [forms_sign]"));
         let form = schema.entity("Form").expect("Form");
         assert_eq!(
             form.def.actions.len(),

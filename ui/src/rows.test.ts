@@ -104,6 +104,12 @@ describe("what is wrong, said before the server says it", () => {
     expect(found[7]).toEqual(["min_value"]);
   });
 
+  it("asks for what a signature says, and gives it a key of its own", () => {
+    expect(say([row("a", "short_text"), row("sig", "signature", { label: "" })])).toEqual([[], ["label"]]);
+    expect(say([row("a", "short_text"), row("sig", "signature", { label: "I agree" })])).toEqual([[], []]);
+    expect(blankRow("signature", []).key).toBe("signature");
+  });
+
   it("is quiet about a form that is fine", () => {
     const rows = [row("a", "short_text"), row("b", "select", { options: ["x", "y"], visible_if: "answers.a == 'q'" }), row("p", "page_break"), row("t", "statement", { label: "", help_text: "Read" })];
     expect(say(rows)).toEqual([[], [], [], []]);

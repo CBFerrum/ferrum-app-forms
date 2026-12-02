@@ -679,5 +679,13 @@
   "A link": "رابط",
   "The score it gives back": "الدرجة التي يعيدها",
   "Only responses where": "الردود التي فيها فقط",
-  "Total": "المجموع"
+  "Total": "المجموع",
+  "Signature": "التوقيع",
+  "They sign their answers, through Sign": "يوقّعون إجاباتهم عبر Sign",
+  "After you send, you sign your answers.": "بعد الإرسال، توقّع إجاباتك.",
+  "Write what they sign.": "اكتب ما سيوقّعون عليه.",
+  "Write what they sign": "اكتب ما سيوقّعون عليه",
+  "What they sign": "ما سيوقّعون عليه",
+  "I confirm these answers are mine": "أؤكد أن هذه الإجابات إجاباتي",
+  "Sign your answers": "وقّع إجاباتك"
 }

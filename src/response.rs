@@ -84,6 +84,8 @@ struct Prepared {
     invite: Option<Invite>,
     /// An anonymous survey's groups the invitation named: kept apart from the response (`forms_group`), never on it.
     groups: Vec<(String, String)>,
+    /// The document a signature question has Sign ask the respondent to sign (made before the transaction).
+    signature: Option<crate::signature::Document>,
 }
 
 enum Written {
@@ -185,6 +187,7 @@ fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<U
         draft: inc.draft.filter(|_| !spam).map(str::to_string),
         invite: inc.invitation.filter(|_| !spam).cloned(),
         groups: groups_of(form, inc),
+        signature: None,
     })
 }
 
@@ -379,8 +382,14 @@ async fn write(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, p: &Prepared
             answers.insert(key.clone(), Value::Array(files.iter().filter(|f| &f.0 == key).map(|f| f.1.clone()).collect()));
         }
     }
-    let saved = k.insert_tx(sys, tx, "FormResponse", doc).await?;
+    let mut saved = k.insert_tx(sys, tx, "FormResponse", doc).await?;
     let rid = id(&saved, "id").ok_or_else(|| Error::internal("response without id"))?;
+    // A signature question: Sign is asked in this transaction, so the response and its request stand or fall together.
+    if let Some(document) = &p.signature {
+        let started = crate::signature::start(k, sys, tx, form, &saved, document).await?;
+        saved.insert("signature_ref".into(), json!(started.request.to_string()));
+        saved.insert("sign_url".into(), json!(started.url));
+    }
     if !files.is_empty() {
         let ids: Vec<Uuid> = files.iter().map(|f| f.2).collect();
         sqlx::query(
@@ -446,8 +455,13 @@ pub async fn submit(k: &Kernel, sys: &Ctx, form: &FormView, inc: Incoming<'_>) -
     form.accepting(now)?;
     let session = inc.session;
     let sub = evaluate(&form.def, inc.answers, &answers::Env::new(zone(&sys.schema.timezone))).map_err(Error::Validation)?;
-    let p = prepare(form, &inc, sub, now, zone(&sys.schema.timezone))?;
+    let signs = inc.source != Source::Manual && crate::signature::asked(form, &sub);
+    let mut p = prepare(form, &inc, sub, now, zone(&sys.schema.timezone))?;
     precheck(k, tenant, form, &p).await?;
+    if signs && !p.spam {
+        p.doc.insert("signature_status".into(), json!("Pending"));
+        p.signature = Some(crate::signature::render(k, sys, form, &p.doc).await?);
+    }
     let files = if p.spam { vec![] } else { store_files(k, sys, &p.uploads).await? };
     let written = with_retry(|| async {
         let mut tx = k.db.tenant_tx(tenant).await?;
@@ -460,11 +474,13 @@ pub async fn submit(k: &Kernel, sys: &Ctx, form: &FormView, inc: Incoming<'_>) -
         Ok(Written::Saved(doc)) => Ok((Some(doc), false)),
         Ok(Written::Replay(doc)) => {
             discard_files(k, sys, &files).await;
+            crate::signature::discard(k, sys, &p.signature).await;
             Ok((doc, true))
         }
         Ok(Written::DroppedSpam) => Ok((None, false)),
         Err(e) => {
             discard_files(k, sys, &files).await;
+            crate::signature::discard(k, sys, &p.signature).await;
             // A concurrent submit of the same session won the race: answer like a replay.
             if matches!(e, Error::Conflict(_))
                 && let Some(sess) = session
@@ -597,6 +613,10 @@ pub fn receipt_in(form: &FormView, resp: Option<&Doc>, replayed: bool, results: 
     }
     if let Some(r) = resp {
         out["number"] = r.get("number").cloned().unwrap_or(Value::Null);
+        // A response waiting for its signature: the page where the respondent signs.
+        if let Some(url) = s(r, "sign_url") {
+            out["sign_url"] = json!(url);
+        }
         if form.quiz
             && let Some(rid) = id(r, "id")
         {
@@ -615,6 +635,9 @@ pub struct FormsSink;
 #[async_trait]
 impl EventSink for FormsSink {
     async fn on_event(&self, k: &Kernel, ev: &Event) -> Result<()> {
+        if crate::signature::is_ending(&ev.topic) {
+            return crate::signature::settle(k, ev).await;
+        }
         if ev.topic != "FormResponse.created" {
             return Ok(());
         }
@@ -640,19 +663,34 @@ impl EventSink for FormsSink {
 /// The follow-up of a response, idempotent: the record (once), then notifications and the
 /// autoresponse (once, claimed by `notified_at` in the same transaction). Spam gets none.
 pub async fn follow_up(k: &Kernel, sys: &Ctx, tx: &mut Tx, rid: Uuid) -> Result<()> {
-    let row: Option<(String, Option<DateTime<Utc>>, Option<String>, Option<String>)> =
-        sqlx::query_as("select status, notified_at, record_id, record_error from e_form_response where tenant_id = $1 and id = $2 for update")
-            .bind(sys.tenant)
-            .bind(rid)
-            .fetch_optional(&mut **tx)
-            .await?;
-    let Some((status, notified, record, record_error)) = row else { return Ok(()) };
+    let row: Option<(String, Option<DateTime<Utc>>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "select status, notified_at, record_id, record_error, signature_status from e_form_response where tenant_id = $1 and id = $2 for update",
+    )
+    .bind(sys.tenant)
+    .bind(rid)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((status, notified, record, record_error, signature)) = row else { return Ok(()) };
     if status == "Spam" {
+        return Ok(());
+    }
+    // A signature question: nothing follows until it is given (the sink of Sign's events follows up again when it ends).
+    if signature.as_deref() == Some("Pending") {
         return Ok(());
     }
     let resp = k.get_tx(sys, tx, "FormResponse", rid, false).await?;
     let form_id = id(&resp, "form").ok_or_else(|| Error::internal("response without form"))?;
     let form = FormView::from_doc(k.get_tx(sys, tx, "Form", form_id, false).await?, zone(&sys.schema.timezone))?;
+    // Ended without the signature: the owner is told once, and no record is made.
+    if matches!(signature.as_deref(), Some("Declined" | "Expired")) {
+        if notified.is_none() {
+            let mut v = Doc::new();
+            v.insert("notified_at".into(), json!(instant_value(Utc::now())));
+            k.set_values_tx(sys, tx, "FormResponse", rid, v).await?;
+            crate::signature::tell_owner(sys, tx, &form, &resp).await?;
+        }
+        return Ok(());
+    }
     if form.text("target_entity").is_some() && record.is_none() && record_error.is_none() {
         let outcome = create_record(k, sys, tx, &form, &resp).await?;
         record_outcome(k, sys, tx, rid, &form, outcome).await?;
@@ -756,7 +794,7 @@ async fn tell_owner_once(sys: &Ctx, tx: &mut Tx, form: &FormView, ent: &ferrum_m
     Ok(())
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
@@ -804,7 +842,7 @@ async fn queue_mail(k: &Kernel, sys: &Ctx, tx: &mut Tx, to: &str, subject: &str,
 }
 
 /// The answers as an HTML table and as text lines (respondent input is escaped).
-fn answers_table(form: &FormView, resp: &Doc) -> (String, String) {
+pub(crate) fn answers_table(form: &FormView, resp: &Doc) -> (String, String) {
     let answers = resp.get("answers").and_then(Value::as_object).cloned().unwrap_or_default();
     let (mut html, mut text) = (String::new(), String::new());
     for q in form.def.answerable() {
@@ -948,6 +986,7 @@ impl DocHook for ResponseHook {
     }
 
     async fn before_delete(&self, hc: &mut HookCtx<'_>, doc: &Doc) -> Result<()> {
+        crate::signature::withdraw(hc.kernel, hc.ctx, hc.tx, doc).await?;
         release_claims(hc.tx, hc.ctx.tenant, doc).await
     }
 
@@ -964,6 +1003,7 @@ impl DocHook for ResponseHook {
             }
             "mark_spam" => {
                 set_status(hc, rid, "Spam").await?;
+                crate::signature::withdraw(hc.kernel, hc.ctx, hc.tx, doc).await?;
                 release_claims(hc.tx, hc.ctx.tenant, doc).await?;
                 Ok(Some(json!({"status": "Spam"})))
             }

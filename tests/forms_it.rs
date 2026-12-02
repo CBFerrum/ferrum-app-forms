@@ -40,6 +40,64 @@ fn fields(e: &Error) -> Vec<String> {
     }
 }
 
+/// A PDF service standing in for Gotenberg: every page it is sent comes back as a one-page PDF.
+async fn fake_pdf_renderer() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
+                let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                if buf.len() >= end + 4 + len {
+                    break;
+                }
+            }
+            let body = pdf("Answers");
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&body).await;
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// A one-page letter-size PDF.
+fn pdf(label: &str) -> Vec<u8> {
+    use lopdf::{Dictionary, Document, Object, Stream};
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let content = doc.add_object(Stream::new(Dictionary::new(), format!("BT 72 720 Td ({label}) Tj ET").into_bytes()));
+    let mut page = Dictionary::new();
+    page.set("Type", Object::Name(b"Page".to_vec()));
+    page.set("Parent", pages_id);
+    page.set("Contents", content);
+    page.set("MediaBox", vec![Object::Integer(0), Object::Integer(0), Object::Integer(612), Object::Integer(792)]);
+    let kid = Object::Reference(doc.add_object(page));
+    let mut tree = Dictionary::new();
+    tree.set("Type", Object::Name(b"Pages".to_vec()));
+    tree.set("Count", 1);
+    tree.set("Kids", vec![kid]);
+    doc.objects.insert(pages_id, Object::Dictionary(tree));
+    let mut catalog = Dictionary::new();
+    catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+    catalog.set("Pages", pages_id);
+    let catalog = doc.add_object(catalog);
+    doc.trailer.set("Root", catalog);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
 /// A link of Forms' own layout (60 bytes) whose MAC is wrong: it parses, so only the signature check refuses it.
 fn forged(link: &str) -> String {
     let mut raw = B64URL_ENGINE.decode(link).unwrap();
@@ -223,7 +281,8 @@ async fn setup() -> T {
     ferrum_kernel::vault::open(&db, opener(&db_url), false).await.expect("the vault");
     let hooks = hooks();
     let mail = Arc::new(TestMailer::default());
-    let k = Kernel::boot(db, catalog(), hooks, KernelSettings::default(), Some(mail.clone())).await.expect("boot");
+    let settings = KernelSettings { pdf_url: Some(fake_pdf_renderer().await), ..Default::default() };
+    let k = Kernel::boot(db, catalog(), hooks, settings, Some(mail.clone())).await.expect("boot");
     k.set_file_store(Arc::new(MemStore::default()));
     ferrum_domain::maintenance(&k).await.expect("partitions");
     let tenant = k
@@ -254,6 +313,7 @@ async fn setup() -> T {
 fn catalog() -> Catalog {
     let mut packages = ferrum_domain::packages().expect("platform packages");
     packages.extend(ferrum_app_erp::packages().expect("ERP's packages"));
+    packages.extend(ferrum_app_sign::packages().expect("Sign's packages"));
     packages.extend(ferrum_app_forms::packages().expect("app packages"));
     packages.extend(ferrum_app_comms::packages().expect("mail packages"));
     Catalog::from_packages(packages).expect("catalog")
@@ -267,7 +327,12 @@ fn hooks() -> HookRegistry {
     for source in ferrum_app_erp::reports() {
         ferrum_domain::reports::add_source(source);
     }
+    // Sign, for the workspaces that have it, and Forms' connector with it, which calls Sign's operations as Forms.
+    let sign_packages: Vec<String> = ferrum_app_sign::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+    hooks.app("sign", &sign_packages, ferrum_app_sign::register);
+    hooks.own("sign", &sign_packages);
     hooks.app("forms", &[], ferrum_app_forms::register);
+    hooks.own("forms", &ferrum_app_forms::packages().unwrap().iter().map(|p| p.name().to_string()).collect::<Vec<_>>());
     hooks.app("comms", &[], ferrum_app_comms::register);
     for source in ferrum_app_forms::reports() {
         ferrum_domain::reports::add_source(source);
@@ -321,6 +386,7 @@ async fn scenario() {
     calculated_answers_and_endings(&t).await;
     drafts_and_edits(&t).await;
     a_portal_person_saves_and_changes_as_the_public(&t).await;
+    a_signature_question_goes_through_sign(&t).await;
     a_form_answers_in_the_respondents_language(&t).await;
     filters_and_cross_tabs(&t).await;
     anonymous_results_refuse_small_groups(&t).await;
@@ -2439,4 +2505,136 @@ async fn maintenance(t: &T) {
     assert_eq!(t.get("Form", uid(&form)).await["status"], json!("Closed"));
     assert_eq!(t.count("select count(*) from e_form_response where tenant_id = $1 and status = 'Spam' and $2::uuid is not null", uid(&form)).await, 0);
     assert_eq!(t.count("select count(*) from forms_autoresponse where tenant_id = $1 and $2::uuid is not null", uid(&form)).await, 0);
+}
+
+// ───────────────────────────── a signature question (forms_sign, Sign) ─────────────────────────────
+
+/// A second workspace on the same server, with Sign and Forms' connector with it.
+async fn notary(t: &T) -> T {
+    let tenant =
+        t.k.create_tenant(NewTenant {
+            slug: "notary".into(),
+            name: "Notary".into(),
+            admin_email: "admin@notary.test".into(),
+            admin_password: "Correct-Horse-9".into(),
+            admin_name: None,
+            packages: vec!["forms".into(), "forms_sign".into(), "sign".into()],
+            settings: Some(json!({"timezone": "UTC"})),
+        })
+        .await
+        .expect("a workspace with Sign");
+    let session = t.k.login("notary", "admin@notary.test", "Correct-Horse-9").await.expect("login");
+    let admin = t.k.load_ctx(tenant, session.user, Some(session.token_version), "it".into()).await.expect("ctx");
+    let owner = user(&t.k, &admin, tenant, "owner@notary.test", "Nora Notary", &["Forms User"]).await;
+    t.k.insert(&admin, "SignSettings", obj(json!({"sender_name": "Notary"}))).await.expect("Sign's settings");
+    T { tenant, admin, owner, ..t.clone() }
+}
+
+/// What Sign says on the outbox when a request about a record ends (its payload as Sign writes it), delivered.
+async fn sign_says(n: &T, topic: &str, request: Uuid, entity: &str, reference: Uuid, sealed: Option<&str>) {
+    let mut tx = n.k.db.tenant_tx(n.tenant).await.unwrap();
+    let payload = json!({"request": request.to_string(), "reference_entity": entity, "reference_id": reference.to_string(), "sealed_document": sealed});
+    ferrum_kernel::outbox::enqueue(&mut tx, n.tenant, topic, Some("SignRequest"), Some(request), payload).await.unwrap();
+    tx.commit().await.unwrap();
+    n.drain().await;
+}
+
+/// The respondent signs their own answers through Sign. The response waits for the signature (no notice, no record);
+/// Sign's end of the request moves it once, forward only, and only for the request Forms made for it; a response set
+/// aside voids its request.
+async fn a_signature_question_goes_through_sign(t: &T) {
+    let n = notary(t).await;
+    let mail = json!({"key": "mail", "label": "Email", "question_type": "email", "required": true});
+    let mood = json!({"key": "mood", "label": "How was it", "question_type": "short_text"});
+    let sig = json!({"key": "sig", "label": "I confirm these answers are mine", "help_text": "Sign with your name", "question_type": "signature"});
+    let form = |title: &str, questions: Value, extra: Value| {
+        let mut v = json!({"title": title, "min_fill_seconds": 0, "email_question": "mail", "questions": questions});
+        v.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap());
+        v
+    };
+    // The definition: one signature, after every question, always asked, by a named person, on a form nobody changes.
+    let refused = |v: Value| {
+        let n = n.clone();
+        async move {
+            let e = n.k.insert(&n.owner, "Form", obj(v)).await.unwrap_err();
+            fields(&e)
+        }
+    };
+    let sig2 = json!({"key": "sig2", "label": "Again", "question_type": "signature"});
+    assert_eq!(refused(form("Early", json!([mail, sig, mood]), json!({}))).await, ["questions[1].question_type"]);
+    assert_eq!(refused(form("Twice", json!([mail, sig, sig2]), json!({}))).await, ["questions[2].question_type"]);
+    let conditional = json!({"key": "sig", "label": "Sign", "question_type": "signature", "visible_if": "answers.mood == 'x'"});
+    assert_eq!(refused(form("Sometimes", json!([mail, mood, conditional]), json!({}))).await, ["questions[2].visible_if"]);
+    let nameless = json!({"title": "Nameless", "min_fill_seconds": 0, "questions": [mail, mood, sig]});
+    assert_eq!(refused(nameless).await, ["email_question"]);
+    assert_eq!(refused(form("Edits", json!([mail, mood, sig]), json!({"allow_edit": "Until Closed"}))).await, ["allow_edit"]);
+    assert!(refused(form("Anon", json!([mood, sig]), json!({"anonymous": true, "email_question": null}))).await.contains(&"anonymous".to_string()));
+    // Without Sign's connector in the workspace the form cannot be published.
+    let draft = t.insert(&t.owner, "Form", form("Needs Sign", json!([mail, mood, sig]), json!({}))).await;
+    let e = t.k.run_action(&t.owner, "Form", uid(&draft), "publish", json!({})).await.unwrap_err();
+    assert_eq!(fields(&e), ["questions"], "{e:?}");
+    assert!(format!("{e:?}").contains("forms_sign"), "{e:?}");
+
+    let signed = n.published(&n.owner, form("Signed Notes", json!([mail, mood, sig]), json!({}))).await;
+    let slug = signed["slug"].as_str().unwrap().to_string();
+    let answers = |who: &str| json!({"mail": who, "mood": "fine"});
+    let respond = |who: &'static str| {
+        let (n, slug) = (n.clone(), slug.clone());
+        async move {
+            let receipt = n.respond(None, &slug, answers(who)).await;
+            let resp = n.response(&receipt).await;
+            (receipt, resp)
+        }
+    };
+    let (receipt, resp) = respond("ana@example.test").await;
+    assert!(receipt["sign_url"].as_str().is_some_and(|u| !u.is_empty()), "the respondent is sent to sign: {receipt}");
+    let rid = uid(&resp);
+    assert_eq!(resp["signature_status"], json!("Pending"));
+    let request: Uuid = resp["signature_ref"].as_str().expect("the request Sign made").parse().unwrap();
+    let asked = n.get("SignRequest", request).await;
+    assert_eq!(
+        (asked["status"].clone(), asked["reference_entity"].clone(), asked["reference_id"].clone()),
+        (json!("Sent"), json!("FormResponse"), json!(rid.to_string()))
+    );
+    let signer = &asked["signers"][0];
+    assert_eq!((signer["email"].clone(), signer["delivery"].clone()), (json!("ana@example.test"), json!("Link")), "{signer}");
+    n.drain().await;
+    assert_eq!(n.notifications(&n.owner, rid).await, 0, "nothing follows a response until it is signed");
+    // A request Forms did not make for this response, and a record that is not a response, change nothing.
+    sign_says(&n, "sign.request_completed", Uuid::now_v7(), "FormResponse", rid, None).await;
+    sign_says(&n, "sign.request_completed", request, "Customer", rid, None).await;
+    assert_eq!(n.get("FormResponse", rid).await["signature_status"], json!("Pending"));
+    // Signed: Sign's sealed file is the response's own copy, and the owner hears of it once.
+    let system = Ctx::system(n.tenant, n.k.registry.schema(n.tenant).await.unwrap());
+    let sealed = n.k.store_file(&system, Some(("SignRequest", request)), "sealed.pdf", "application/pdf", &pdf("Sealed")).await.unwrap();
+    sign_says(&n, "sign.request_completed", request, "FormResponse", rid, sealed["url"].as_str()).await;
+    let done = n.get("FormResponse", rid).await;
+    assert_eq!(done["signature_status"], json!("Signed"));
+    assert!(done["signed_document"].as_str().is_some_and(|u| u.starts_with("/files/") && Some(u) != sealed["url"].as_str()), "{}", done["signed_document"]);
+    assert_eq!(n.notifications(&n.owner, rid).await, 1);
+    // Forward only: a later end of the same request moves nothing, and tells nobody again.
+    sign_says(&n, "sign.request_declined", request, "FormResponse", rid, None).await;
+    sign_says(&n, "sign.request_completed", request, "FormResponse", rid, sealed["url"].as_str()).await;
+    assert_eq!((n.get("FormResponse", rid).await["signature_status"].clone(), n.notifications(&n.owner, rid).await), (json!("Signed"), 1));
+
+    // Not signed: declined, withdrawn or out of time. The owner is told once, nothing else follows.
+    for (who, topic, status, said) in [
+        ("ben@example.test", "sign.request_declined", "Declined", "was not signed"),
+        ("cy@example.test", "sign.request_expired", "Expired", "was not signed in time"),
+    ] {
+        let (_, resp) = respond(who).await;
+        let (rid, request): (Uuid, Uuid) = (uid(&resp), resp["signature_ref"].as_str().unwrap().parse().unwrap());
+        sign_says(&n, topic, request, "FormResponse", rid, None).await;
+        assert_eq!(n.get("FormResponse", rid).await["signature_status"], json!(status));
+        let titles = n.text("select coalesce(string_agg(title, '|'), '') from notification where tenant_id = $1 and record_id = $2", rid).await;
+        assert!(titles.contains(said) && !titles.contains('|'), "{titles}");
+    }
+
+    // A response set aside while it waits voids the request, so nobody signs for it.
+    let (_, resp) = respond("di@example.test").await;
+    let (rid, request): (Uuid, Uuid) = (uid(&resp), resp["signature_ref"].as_str().unwrap().parse().unwrap());
+    n.action(&n.owner, "FormResponse", rid, "mark_spam", json!({})).await;
+    assert_eq!(n.get("SignRequest", request).await["status"], json!("Voided"));
+    n.drain().await;
+    assert_eq!((n.get("FormResponse", rid).await["signature_status"].clone(), n.notifications(&n.owner, rid).await), (json!("Declined"), 0));
 }

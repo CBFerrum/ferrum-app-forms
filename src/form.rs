@@ -233,6 +233,18 @@ fn settings_errors(v: &FormView) -> Vec<FieldError> {
         }
         _ => {}
     }
+    // A signature is the respondent's: it needs their address, and nothing may change what they signed.
+    if v.def.signature().is_some() {
+        if v.anonymous {
+            e.push(FieldError::new("anonymous", "a signature names the person who signs: not on an anonymous form"));
+        }
+        if v.email_question.is_none() {
+            e.push(FieldError::new("email_question", "the signature is asked of the address in an email question: choose it"));
+        }
+        if matches!(v.text("allow_edit"), Some("Until Closed" | "For Days")) {
+            e.push(FieldError::new("allow_edit", "a response with a signature cannot be changed after sending: what was signed would change"));
+        }
+    }
     let mut err = |f: &str, m: &str| e.push(FieldError::new(f, m));
     if v.flag("autoresponder") {
         if v.anonymous {
@@ -398,6 +410,10 @@ pub struct FormHook;
 
 #[async_trait]
 impl DocHook for FormHook {
+    fn name(&self) -> &'static str {
+        "forms.form"
+    }
+
     async fn before_validate(&self, hc: &mut HookCtx<'_>, doc: &mut Doc) -> Result<()> {
         let slug = s(doc, "slug").map(str::to_lowercase);
         let slug = match slug {
@@ -436,6 +452,9 @@ impl DocHook for FormHook {
         let mut errors = view.def_errors.clone();
         errors.extend(settings_errors(&view));
         errors.extend(crate::lang::check(&view));
+        if view.status == "Published" && view.def.signature().is_some() {
+            errors.extend(crate::signature::unavailable(hc.kernel, hc.ctx).map(|why| FieldError::new("questions", why)));
+        }
         for k in view.hidden_keys() {
             if !valid_key(&k) {
                 errors.push(FieldError::new("hidden_fields", format!("'{k}' is not a key: a-z, 0-9 and _, starting with a letter")));

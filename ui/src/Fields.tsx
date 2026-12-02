@@ -505,6 +505,17 @@ function Statement({ q }: { q: PQuestion }) {
   );
 }
 
+/** A signature question: what they will sign after sending, nothing to fill in here. */
+function Signature({ q }: { q: PQuestion }) {
+  return (
+    <div className="fr-statement fr-signature">
+      <h3>{isolate(q.label)}</h3>
+      {q.help_text && <p>{isolate(q.help_text)}</p>}
+      <p className="fr-hint">{tr("After you send, you sign your answers.")}</p>
+    </div>
+  );
+}
+
 /** A calculation's running total, read only: worked out from the answers before it. */
 function Calculated({ q, id, computed }: FieldProps) {
   if (q.show_to_respondent === false) return null;
@@ -525,6 +536,8 @@ export function Field(props: FieldProps) {
   switch (props.q.type) {
     case "statement":
       return <Statement q={props.q} />;
+    case "signature":
+      return <Signature q={props.q} />;
     case "page_break":
     case "ending":
       return null;

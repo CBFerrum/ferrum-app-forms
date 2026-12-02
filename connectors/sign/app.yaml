@@ -1,0 +1,15 @@
+# Forms' connector with Sign: a form may ask the respondent to sign their answers. Offered where both are installed.
+id: forms-sign
+name: Forms Signature Question
+version: 0.1.0
+publisher: cbferrum
+summary: Ask the respondent to sign their answers through Sign, and follow the response up once they have
+categories: [productivity]
+license: AGPL-3.0-only
+homepage: https://github.com/CBFerrum/ferrum-app-forms
+support: https://github.com/CBFerrum/ferrum-app-forms/issues
+runtime: native
+platform: ">=0.4.0, <0.5"
+requires: {forms: ">=0.10", sign: ">=0.6"}
+packages: [forms_sign]
+uninstall: ask
