@@ -77,6 +77,11 @@ async fn by_slug(k: &Kernel, sys: &Ctx, tx: &mut Tx, slug: &str, signed_in: bool
 
 /// `GET /f/{slug}`: the form to fill, a session token, prefilled answers.
 async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<Value> {
+    definition_with(k, sys, req, slug, true).await
+}
+
+/// The page's definition; `count` says whether this opening is a view (the operation that opens a form is not one).
+pub(crate) async fn definition_with(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str, count: bool) -> Result<Value> {
     let form = {
         let mut tx = k.db.tenant_tx(sys.tenant).await?;
         let form = by_slug(k, sys, &mut tx, slug, req.user.is_some()).await?;
@@ -148,15 +153,17 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
         hidden.extend(crate::form::hidden_values(&hidden_keys, &p.hidden));
     }
     let session = Session { issued: now.timestamp(), nonce: token::nonce() };
-    sqlx::query(
-        "insert into forms_view (tenant_id, form_id, day, views) values ($1, $2, $3, 1) \
-         on conflict (tenant_id, form_id, day) do update set views = forms_view.views + 1",
-    )
-    .bind(sys.tenant)
-    .bind(form.id)
-    .bind(sys.today())
-    .execute(&mut *tx)
-    .await?;
+    if count {
+        sqlx::query(
+            "insert into forms_view (tenant_id, form_id, day, views) values ($1, $2, $3, 1) \
+             on conflict (tenant_id, form_id, day) do update set views = forms_view.views + 1",
+        )
+        .bind(sys.tenant)
+        .bind(form.id)
+        .bind(sys.today())
+        .execute(&mut *tx)
+        .await?;
+    }
     let payment = match form.def.payment() {
         Some(_) => Some(json!({"currency": crate::payments::currency(k, sys, &mut tx, &form).await?})),
         None => None,
@@ -193,6 +200,11 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
 
 /// `POST /f/{slug}/responses` `{token, answers, honeypot?}`.
 async fn submit(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<(u16, Value)> {
+    submit_with(k, sys, req, slug).await
+}
+
+/// The page's send, for the operation that sends answers too (`api.rs`).
+pub(crate) async fn submit_with(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<(u16, Value)> {
     let form = {
         let mut tx = k.db.tenant_tx(sys.tenant).await?;
         let form = by_slug(k, sys, &mut tx, slug, req.user.is_some()).await?;

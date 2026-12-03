@@ -1061,7 +1061,11 @@ impl DocHook for ResponseHook {
         release_claims(hc.tx, hc.ctx.tenant, doc).await
     }
 
-    async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
+    async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
+        // A collection action has no record: the operation that sends answers to a form by its slug (`api.rs`).
+        if name == "submit_answers" {
+            return Ok(Some(crate::api::submit_answers(hc, params).await?));
+        }
         let rid = id(doc, "id").ok_or_else(|| Error::internal("response without id"))?;
         let status = s(doc, "status").unwrap_or("New");
         match name {

@@ -36,6 +36,12 @@ roles:
       - {entity: FormResponse, read: true, write: true, delete: true, export: true, if_owner: true}
       - {entity: FormTemplate, read: true}
       - {entity: FormInvitation, read: true, write: true, if_owner: true}
+  - name: Forms Visitor
+    description: "What anyone on the internet may do with a form through its operations: open a published public form, and send answers to it."
+    visitor: true
+    permissions:
+      - {entity: Form, actions: [open]}
+      - {entity: FormResponse, actions: [submit_answers]}
 handover:
   - {entity: Form, field: owner, where: {status: [Draft, Published]}}
   - {entity: FormResponse, field: form_owner, where: {status: New}}

@@ -659,6 +659,10 @@ impl DocHook for FormHook {
     }
 
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
+        // A collection action has no record: the operation that opens a form by its slug (`api.rs`).
+        if name == "open" {
+            return Ok(Some(crate::api::open(hc, params).await?));
+        }
         let form = id(doc, "id").ok_or_else(|| Error::internal("form without id"))?;
         match name {
             "publish" | "close" => {

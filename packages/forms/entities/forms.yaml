@@ -140,6 +140,23 @@
     - {name: field_map, type: table, of: FormFieldMap, label: Field Mapping}
     - {name: published_at, type: datetime, read_only: true, no_copy: true}
   actions:
+    - name: open
+      label: Open a Form
+      collection: true
+      permission: read
+      read_only: true
+      hidden: true
+      params:
+        - {name: slug, type: data, label: Form, required: true}
+        - {name: language, type: data, label: Language}
+      contract:
+        effect: query
+        audience: anyone
+        rate: [{per: address, max: 120, seconds: 3600}]
+        returns: {type: object, properties: {title: {type: string}, description: {type: [string, "null"]}, questions: {type: array, items: {type: object}},
+                  language: {type: string}, languages: {type: array, items: {type: string}}, session: {type: string},
+                  proof_of_work: {type: [object, "null"]}}}
+        completion: "Nothing changes; the form as its link shows it, with a session to send answers under. A draft, closed or internal form is not found"
     - name: publish
       label: Publish
       permission: write
@@ -327,6 +344,28 @@
   unique: [[form, session], [form, invitation]]
   indexes: [[form, submitted_at], [form, status], [subject_entity, subject_id]]
   actions:
+    - name: submit_answers
+      label: Send Answers
+      collection: true
+      permission: create
+      hidden: true
+      params:
+        - {name: form, type: data, label: Form, required: true, description: "The form's slug"}
+        - {name: session, type: data, label: Session, required: true, description: "The session open gave"}
+        - {name: answers, type: text, label: Answers, required: true, description: "A JSON object of question key → answer"}
+        - {name: hidden, type: text, label: Hidden Values, description: "A JSON object of the form's hidden fields"}
+        - {name: work, type: data, label: Proof of Work}
+      contract:
+        effect: external_effect
+        unknown_outcome: reconcile
+        audience: anyone
+        guard: {scope: forms.response}
+        rate: [{per: address, max: 20, seconds: 3600}]
+        returns: {type: object, properties: {number: {type: [string, "null"]}, message: {type: [string, "null"]}, redirect_url: {type: [string, "null"]},
+                  pay_url: {type: [string, "null"]}, sign_url: {type: [string, "null"]}}}
+        completion: "The response is stored once per session, checked as one from the form's link; its record and notices follow after the commit"
+        refusals: {conflict: "This form has already been answered from this page", invalid: "Some answers are missing or not allowed"}
+        agent: {money: false, destructive: false, decides: false}
     - name: mark_reviewed
       label: Mark Reviewed
       permission: write

@@ -13,6 +13,7 @@
 
 mod analytics;
 mod answers;
+mod api;
 mod draft;
 mod files;
 mod filter;
@@ -155,10 +156,19 @@ mod tests {
         let form = schema.entity("Form").expect("Form");
         assert_eq!(
             form.def.actions.len(),
-            9,
-            "the form's actions: publish, close, duplicate, record_response, allow_embedding, prefill_link, send_survey, results, export"
+            10,
+            "the form's actions: publish, close, duplicate, record_response, allow_embedding, prefill_link, send_survey, results, export, open"
         );
         assert!(schema.entity("FormResponse").is_some_and(|e| e.def.owner_fields == ["form_owner"]));
+        // The operations of a custom front end: open and send answers, for anyone, through the visitor role (the platform's
+        // rules for callers outside the workspace run when the package loads).
+        let contract = |entity: &str, name: &str| {
+            let a = schema.entity(entity).and_then(|e| e.def.actions.iter().find(|a| a.name == name)).unwrap_or_else(|| panic!("{entity}.{name}"));
+            (a.collection, a.contract.as_ref().map(|c| c.audience))
+        };
+        assert_eq!(contract("Form", "open"), (true, Some(ferrum_meta::api::Audience::Anyone)));
+        assert_eq!(contract("FormResponse", "submit_answers"), (true, Some(ferrum_meta::api::Audience::Anyone)));
+        assert!(catalog.package("forms").unwrap().manifest.roles.iter().any(|r| r.name == "Forms Visitor" && r.visitor));
         assert!(super::MANIFEST.contains("packages: [forms]"));
     }
 
