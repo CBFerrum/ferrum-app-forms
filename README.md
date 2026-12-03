@@ -7,7 +7,7 @@
 
 <br>
 
-[![Version](https://img.shields.io/badge/version-0.9.1-30a67d?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.10.0-30a67d?style=flat-square)](CHANGELOG.md)
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue?style=flat-square)](LICENSE)
 [![Ferrum platform](https://img.shields.io/badge/runs%20on-Ferrum-2f5bea?style=flat-square)](https://github.com/CBFerrum/Ferrum)
 [![CI](https://github.com/CBFerrum/ferrum-app-forms/actions/workflows/ci.yml/badge.svg)](https://github.com/CBFerrum/ferrum-app-forms/actions/workflows/ci.yml)
@@ -38,7 +38,7 @@ Ferrum Forms is for teams that collect information from customers, applicants, m
 
 | | |
 |---|---|
-| 📦 **Version** | 0.9.1 |
+| 📦 **Version** | 0.10.0 |
 | 🖥️ **Kind** | Its own interface at `/forms/` (builder, results) and a respondent page at `/forms/f/{workspace}/{form}`, with Ferrum's records screens for the rest |
 | ➕ **What it adds** | 6 entities in one package (Form, Form Question, Form Field Map, Form Notify User, Form Response, Forms Settings), 2 roles, 3 reports, a launcher app, a Create menu entry, an assistant |
 | 🧱 **Depends on** | The platform's `core` package. Nothing else is required |
@@ -308,7 +308,7 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 
 - 🌐 Embedding a form in another site, custom domains and short links.
 - 🎨 Deeper themes, cover images and custom styles.
-- 🧮 Calculated fields, answer piping, jump logic, payments and signature questions.
+- 💳 The payment question.
 - 🌍 Forms translated question by question for respondents.
 - 💾 Saving a partial response on the server so people can resume.
 - 📈 Cross-tabs and segmenting results by an answer, and direct export to spreadsheets.
@@ -321,6 +321,7 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 
 ### ✅ Recently shipped
 
+- [x] **0.10.0**: A signature question: the respondent signs their answers through Sign, and nothing follows the response until they have.
 - [x] **0.9.0**: Calculated answers, forward jumps, endings and piping; drafts kept on the server and a link to finish; respondents change a response by its link; forms in several languages; filters, cross-tabs and spreadsheets with an anonymity minimum; surveys other apps send, with invitations and the answered event.
 - [x] **0.8.1**: Answers and a link's unsigned values never set a link, an owner, a read-only or a grouped field of the record a form makes.
 - [x] **0.8.0**: Form templates are records anyone building forms may list and use; four ship with every workspace.
@@ -347,7 +348,7 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 - [ ] Custom domains and short links for public forms (needs the platform).
 
 **Questions**
-- [ ] A signature question, reusing Sign's pad.
+- [x] A signature question through Sign (0.10.0), with the connector package `forms_sign`.
 - [ ] More kinds: address, website, slider, yes and no, picture choice and a consent block.
 
 **Responses**
@@ -443,7 +444,7 @@ CHANGELOG.md          what changed in each version
 
 ## 📜 Changelog
 
-Every release is described in [CHANGELOG.md](CHANGELOG.md). The latest is **0.9.0**.
+Every release is described in [CHANGELOG.md](CHANGELOG.md). The latest is **0.10.0**.
 
 ## 🤝 Contributing
 

@@ -142,4 +142,19 @@ describe("the form a respondent fills in", () => {
     expect(out).toContain("Change your response");
     expect(out).toContain('href="/forms/f/acme/all/edit/tok"');
   });
+
+  it("sends a respondent who has a signature to give to the page where they sign, and only to an http address", () => {
+    const thanks = (sign_url: string) =>
+      renderToStaticMarkup(<Thanks form={form} receipt={{ status: "received", message: "Thanks", redirect_url: null, replayed: false, sign_url }} />);
+    const out = thanks("https://sign.example.test/s/abc");
+    expect(out).toContain("Sign your answers");
+    expect(out).toContain('href="https://sign.example.test/s/abc"');
+    expect(thanks("javascript:alert(1)")).not.toContain("Sign your answers");
+  });
+
+  it("shows what they will sign, with nothing to fill in", () => {
+    const out = html({ ...form, questions: [q("name", "short_text"), q("sig", "signature", { label: "I confirm these are mine" })] });
+    expect(out).toContain("I confirm these are mine");
+    expect(out).toContain("After you send, you sign your answers.");
+  });
 });

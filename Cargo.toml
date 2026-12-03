@@ -40,6 +40,9 @@ ferrum-apps = { git = "https://github.com/CBFerrum/Ferrum", branch = "main" }
 ferrum-app-erp = { git = "https://github.com/CBFerrum/ferrum-app-erp", branch = "main" }
 # Owner emails and autoresponses go through the Mail app when it is installed: tested with the real app.
 ferrum-app-comms = { git = "https://github.com/CBFerrum/ferrum-app-comms", branch = "main" }
+# Its signature question is tested against the real Sign, with a PDF made here.
+ferrum-app-sign = { git = "https://github.com/CBFerrum/ferrum-app-sign", branch = "main" }
+lopdf = { version = "0.45", default-features = false }
 tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
 
 [lints.clippy]

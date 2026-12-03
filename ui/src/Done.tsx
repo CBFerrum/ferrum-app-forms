@@ -61,7 +61,9 @@ export function QuizResultView({ result, types }: { result: QuizResult; types?: 
 
 /** Thanks, the reference of the response, a quiz's result, and the redirect its owner asked for. */
 export function Thanks({ receipt, form, preview, resultLink, editLink, onAgain }: { receipt: Receipt; form: PForm; preview?: boolean; resultLink?: string; editLink?: string; onAgain?: () => void }) {
-  const next = preview ? null : safeRedirect(receipt.redirect_url);
+  // A signature question: they sign before anything else, on the page Sign gives (a refused address is not followed).
+  const sign = preview ? null : safeRedirect(receipt.sign_url);
+  const next = preview || sign ? null : safeRedirect(receipt.redirect_url);
   const [leaving, setLeaving] = useState(false);
   useEffect(() => {
     if (!next) return;
@@ -83,6 +85,13 @@ export function Thanks({ receipt, form, preview, resultLink, editLink, onAgain }
       </h2>
       <p className="fr-thanks-message">{isolate(message)}</p>
       {receipt.number && <p className="faint fr-ref">{tr("Reference {number}", { number: receipt.number })}</p>}
+      {sign && (
+        <p>
+          <a className="btn btn-primary btn-md" href={sign}>
+            {tr("Sign your answers")}
+          </a>
+        </p>
+      )}
       {next && (
         <p className="muted">
           {leaving ? tr("Taking you on…") : tr("Taking you on in a moment.")} <a href={next}>{tr("Go now")}</a>

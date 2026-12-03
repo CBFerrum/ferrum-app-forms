@@ -356,7 +356,7 @@ pub fn normalize(q: &Question, v: &Value, tz: Tz) -> Result<Option<(Value, Vec<U
             }
             Ok(Some((Value::Array(shown), uploads)))
         }
-        Kind::PageBreak | Kind::Statement | Kind::Ending | Kind::Calculated => Ok(None),
+        Kind::PageBreak | Kind::Statement | Kind::Ending | Kind::Signature | Kind::Calculated => Ok(None),
     }
 }
 
@@ -441,7 +441,7 @@ pub fn evaluate(def: &Definition, raw: &Map<String, Value>, env: &Env) -> Result
                 out.visible.push(shown);
                 continue;
             }
-            Kind::Statement => {
+            Kind::Statement | Kind::Signature => {
                 out.visible.push(page_shown && shown);
                 continue;
             }

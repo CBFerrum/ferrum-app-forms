@@ -1,5 +1,5 @@
 package: forms
-version: 0.2.2
+version: 0.2.3
 label: Forms and Surveys
 description: Form and survey builder with public links, conditional logic, validations, file uploads, record creation from responses, quizzes, NPS and analytics
 depends: [core]

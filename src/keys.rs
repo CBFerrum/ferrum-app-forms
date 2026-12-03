@@ -7,10 +7,10 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ferrum_kernel::vault::{Derived, Scope, Vault};
-use ferrum_kernel::{Error, Kernel, Result};
+use ferrum_kernel::{Ctx, DocHook, Error, Kernel, Result};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 use uuid::Uuid;
 
 /// The sessions a respondent gets with a form.
@@ -34,6 +34,29 @@ static VAULT: RwLock<Option<Vault>> = RwLock::new(None);
 // with the second); keep it in what is registered if one process ever serves two kernels at once.
 pub(crate) fn remember(v: Vault) {
     *VAULT.write().unwrap_or_else(|e| e.into_inner()) = Some(v);
+}
+
+/// Each registration's handle, by the Form hook it registered: one process may hold kernels of several registries (a
+/// test's side by side), and each kernel accepts only the handle its own registry gave when Forms calls another app.
+static HANDLES: Mutex<Vec<(usize, Vault)>> = Mutex::new(Vec::new());
+
+fn address(hook: &Arc<dyn DocHook>) -> usize {
+    Arc::as_ptr(hook) as *const () as usize
+}
+
+/// Keeps the handle a registration was given, beside the Form hook it registered with it.
+pub(crate) fn remember_for(hook: &Arc<dyn DocHook>, v: Vault) {
+    HANDLES.lock().unwrap_or_else(|e| e.into_inner()).push((address(hook), v));
+}
+
+/// Forms' own handle for the kernel `k` serving `ctx`'s workspace: what proves that a call of another app's operation is
+/// Forms' (`signature.rs`).
+pub(crate) fn handle_for(k: &Kernel, ctx: &Ctx) -> Result<Vault> {
+    let missing = || Error::Unavailable("Forms was registered without its vault handle: register it as the server does, hooks.app(\"forms\", …)".into());
+    let hook = k.hooks.for_tenant("Form", &ctx.schema.packages).into_iter().find(|h| h.name() == "forms.form").ok_or_else(missing)?;
+    let at = address(&hook);
+    let held = HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    held.iter().rev().find(|(a, _)| *a == at).map(|(_, v)| v.clone()).ok_or_else(missing)
 }
 
 fn handle() -> Result<Vault> {

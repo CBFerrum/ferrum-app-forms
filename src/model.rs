@@ -64,9 +64,11 @@ pub enum Kind {
     Calculated,
     /// Where the form ends: a title, a message and a page to go to.
     Ending,
+    /// The respondent signs their answers through Sign: the label is the statement they sign. It has no answer of its own.
+    Signature,
 }
 
-const KINDS: [(Kind, &str); 23] = [
+const KINDS: [(Kind, &str); 24] = [
     (Kind::ShortText, "short_text"),
     (Kind::LongText, "long_text"),
     (Kind::Email, "email"),
@@ -90,6 +92,7 @@ const KINDS: [(Kind, &str); 23] = [
     (Kind::Statement, "statement"),
     (Kind::Calculated, "calculated"),
     (Kind::Ending, "ending"),
+    (Kind::Signature, "signature"),
 ];
 
 /// Jump rules one page break may have.
@@ -110,7 +113,7 @@ impl Kind {
 
     /// Whether it has an answer kept with the response (page breaks, statements and endings only structure the form).
     pub fn answerable(self) -> bool {
-        !matches!(self, Kind::PageBreak | Kind::Statement | Kind::Ending)
+        !matches!(self, Kind::PageBreak | Kind::Statement | Kind::Ending | Kind::Signature)
     }
 
     /// Whether the respondent sends its answer (a calculated one is worked out on the server).
@@ -337,6 +340,11 @@ impl Definition {
         self.questions.iter().find(|q| q.key == key && q.kind.answerable())
     }
 
+    /// The form's signature question, if it has one.
+    pub fn signature(&self) -> Option<&Question> {
+        self.questions.iter().find(|q| q.kind == Kind::Signature)
+    }
+
     pub fn answerable(&self) -> impl Iterator<Item = &Question> {
         self.questions.iter().filter(|q| q.kind.answerable())
     }
@@ -380,6 +388,20 @@ impl Definition {
             }
             if kind == Kind::Ending && q.label.is_empty() {
                 err("label", "give the ending a title".into());
+            }
+            if kind == Kind::Signature {
+                if q.label.is_empty() {
+                    err("label", "write the statement the respondent signs".into());
+                }
+                if !text(r, "visible_if").is_empty() {
+                    err("visible_if", "the signature is always asked: a form that ends sooner leaves it out with a jump".into());
+                }
+                if kinds[..i].contains(&Kind::Signature) {
+                    err("question_type", "a form has one signature question".into());
+                }
+                if kinds[i + 1..].iter().any(|k| k.answerable()) {
+                    err("question_type", "the signature comes after every question the respondent answers".into());
+                }
             }
             parse_choices(&mut q, r, &mut err);
             let earlier: Vec<&str> = keys[..i].iter().zip(&kinds[..i]).filter(|(_, k)| k.answerable()).map(|(k, _)| *k).collect();

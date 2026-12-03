@@ -679,5 +679,13 @@
   "A link": "एक लिंक",
   "The score it gives back": "वह स्कोर जो यह लौटाता है",
   "Only responses where": "केवल वे उत्तर जहाँ",
-  "Total": "कुल"
+  "Total": "कुल",
+  "Signature": "हस्ताक्षर",
+  "They sign their answers, through Sign": "वे Sign के ज़रिए अपने उत्तरों पर हस्ताक्षर करते हैं",
+  "After you send, you sign your answers.": "भेजने के बाद आप अपने उत्तरों पर हस्ताक्षर करेंगे।",
+  "Write what they sign.": "लिखें कि वे किस पर हस्ताक्षर करेंगे।",
+  "Write what they sign": "लिखें कि वे किस पर हस्ताक्षर करेंगे",
+  "What they sign": "वे किस पर हस्ताक्षर करेंगे",
+  "I confirm these answers are mine": "मैं पुष्टि करता/करती हूँ कि ये उत्तर मेरे हैं",
+  "Sign your answers": "अपने उत्तरों पर हस्ताक्षर करें"
 }

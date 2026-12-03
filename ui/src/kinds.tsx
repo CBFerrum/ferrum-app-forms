@@ -8,6 +8,7 @@ import {
   CircleDot,
   Equal,
   Flag,
+  PenLine,
   ChevronsUpDown,
   Clock,
   Gauge,
@@ -52,6 +53,7 @@ const ICONS: Record<Kind, LucideIcon> = {
   statement: TextQuote,
   calculated: Equal,
   ending: Flag,
+  signature: PenLine,
 };
 
 export function KindIcon({ kind, size = 16 }: { kind: Kind; size?: number }) {

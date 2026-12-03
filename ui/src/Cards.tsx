@@ -559,7 +559,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
           </span>
           <span className="fm-card-title">
             {page ? <strong>{tr("Page {pageNo}", { pageNo })}</strong> : number ? <span className="fm-num">{number}.</span> : null}
-            <span className={title || page ? undefined : "faint"}>{title || (page ? "" : kind === "statement" ? tr("Write the text") : tr("Write the question"))}</span>
+            <span className={title || page ? undefined : "faint"}>{title || (page ? "" : kind === "statement" ? tr("Write the text") : kind === "signature" ? tr("Write what they sign") : tr("Write the question"))}</span>
           </span>
           <span className="fm-card-tags">
             {row.required && answerable(kind) && (
@@ -625,7 +625,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
             <>
               <div className="field">
                 <label className="field-label" htmlFor={`${body}-label`}>
-                  {kind === "statement" ? tr("Heading") : tr("Question")}
+                  {kind === "statement" ? tr("Heading") : kind === "signature" ? tr("What they sign") : tr("Question")}
                 </label>
                 <input
                   id={`${body}-label`}
@@ -633,7 +633,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
                   className="input"
                   value={row.label}
                   maxLength={500}
-                  placeholder={kind === "statement" ? tr("A heading (optional)") : tr("What would you like to ask?")}
+                  placeholder={kind === "statement" ? tr("A heading (optional)") : kind === "signature" ? tr("I confirm these answers are mine") : tr("What would you like to ask?")}
                   onChange={(e) => update({ label: e.target.value })}
                   onBlur={() => onChange(nameFromLabel(rows, index))}
                 />
@@ -660,7 +660,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
                   )}
                 </div>
               )}
-              <Logic key={`logic-${row.uid}`} rows={rows} index={index} onChange={(cel) => update({ visible_if: cel })} />
+              {kind !== "signature" && <Logic key={`logic-${row.uid}`} rows={rows} index={index} onChange={(cel) => update({ visible_if: cel })} />}
               <Err list={list("visible_if")} />
               {quiz && gradable(kind) && <Correct row={row} update={update} />}
               {quiz && gradable(kind) && <Err list={[...list("correct_answer"), ...list("points")]} />}

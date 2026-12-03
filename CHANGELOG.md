@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.0
+
+Needs the same platform as 0.9.0, and Sign 0.6 for the signature question. Database change: `FormResponse.signature_status`,
+`signature_ref` and `signed_document`; `Form` takes a question of type `signature`. A new package `forms_sign` (the connector
+with Sign, `connectors/sign/app.yaml`), which a workspace installs beside Forms and Sign. Interface changed; `ui/dist` rebuilt,
+Arabic and Hindi words added.
+
+**A signature question.** A form may end with a question the respondent signs: Forms makes a PDF of their answers and the
+statement, Sign asks them to sign it, and the response waits (no record, no notice to the owner) until they have. When Sign says
+the request ended, the response moves once, forward only: signed (with Sign's sealed file as the response's own copy, then its
+record and notices), or declined, withdrawn or out of time (the owner is told once and no record is made). A response set aside
+or deleted while it waits voids its request. The form needs the connector, a PDF service, Sign's Public URL (Sign Settings: the signing link is built on it) and an email question; it is not
+anonymous and its responses cannot be changed after sending. Not in this release: the payment question (it waits for Payments).
+
 ## 0.9.1
 
 The app now says what an agent's calls are (AG-4). Survey invitations are marked as mail that leaves the installation: an invitation is Sending while its mail is queued and Sent once it is, inside the same transaction (a small code change in `src/invitation.rs`; what a person sees is unchanged). Publishing a form, allowing embedding, and changes to a form's owner, access or anonymity and to the anonymous minimum group stay a person's decision; withdrawing an invitation is destructive. The tables `forms_claim`, `forms_view`, `forms_autoresponse`, `forms_rate` and `forms_group` are listed as plain. Package `forms` 0.2.2. No database change.

@@ -25,7 +25,8 @@ export type Kind =
   | "page_break"
   | "statement"
   | "calculated"
-  | "ending";
+  | "ending"
+  | "signature";
 
 export interface KindInfo {
   kind: Kind;
@@ -60,6 +61,7 @@ export const KINDS: KindInfo[] = [
   { kind: "calculated", get label() { return t("Calculation"); }, get hint() { return t("A total worked out from earlier answers"); }, group: "More" },
   { kind: "statement", get label() { return t("Text block"); }, get hint() { return t("Words to read, no answer"); }, group: "More" },
   { kind: "ending", get label() { return t("Ending"); }, get hint() { return t("Where the form ends, and what it says"); }, group: "More" },
+  { kind: "signature", get label() { return t("Signature"); }, get hint() { return t("They sign their answers, through Sign"); }, group: "More" },
   { kind: "page_break", get label() { return t("Page break"); }, get hint() { return t("Start a new page"); }, group: "More" },
 ];
 
@@ -70,7 +72,7 @@ const BY_KIND = new Map(KINDS.map((k) => [k.kind, k]));
 export const kindLabel = (k: string): string => BY_KIND.get(k as Kind)?.label ?? k;
 
 /** Respondents answer it (page breaks and text blocks only structure the form). */
-export const answerable = (k: Kind): boolean => k !== "page_break" && k !== "statement" && k !== "ending";
+export const answerable = (k: Kind): boolean => k !== "page_break" && k !== "statement" && k !== "ending" && k !== "signature";
 
 /** Whether the respondent answers it (a calculation is worked out, never typed). */
 export const sent = (k: Kind): boolean => answerable(k) && k !== "calculated";
@@ -201,4 +203,6 @@ export interface Receipt {
   result_token?: string;
   /** The link's token to change this response, when the form allows it. */
   edit_token?: string;
+  /** A signature question: the page where the respondent signs their answers (Sign's). */
+  sign_url?: string;
 }

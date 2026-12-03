@@ -116,7 +116,7 @@ export function blankRow(kind: Kind, rows: QRow[], label = ""): QRow {
   const position = rows.length;
   return {
     uid: uid(),
-    key: answerable(kind) ? deriveKey(label, position, rows.map((r) => r.key)) : deriveKey(kind === "page_break" ? "page" : "text", position, rows.map((r) => r.key)),
+    key: answerable(kind) ? deriveKey(label, position, rows.map((r) => r.key)) : deriveKey(kind === "page_break" ? "page" : kind === "signature" ? "signature" : "text", position, rows.map((r) => r.key)),
     keyAuto: answerable(kind),
     label,
     question_type: kind,
@@ -362,6 +362,7 @@ export function problems(rows: QRow[]): Problem[][] {
     const kind = r.question_type;
     if (answerable(kind) && !r.label.trim()) add("label", t("Write the question."));
     if (kind === "statement" && !r.label.trim() && !r.help_text.trim()) add("label", t("Write the text."));
+    if (kind === "signature" && !r.label.trim()) add("label", t("Write what they sign."));
     if (!KEY_PATTERN.test(r.key)) add("key", t("Use 1 to 40 of a to z, 0 to 9 and _, starting with a letter."));
     else if (keys.indexOf(r.key) !== i) add("key", t("Another question uses the ID \"{key}\".", { key: r.key }));
     if (hasOptions(kind)) {
