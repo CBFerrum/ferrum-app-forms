@@ -2526,7 +2526,7 @@ async fn notary(t: &T) -> T {
     let session = t.k.login("notary", "admin@notary.test", "Correct-Horse-9").await.expect("login");
     let admin = t.k.load_ctx(tenant, session.user, Some(session.token_version), "it".into()).await.expect("ctx");
     let owner = user(&t.k, &admin, tenant, "owner@notary.test", "Nora Notary", &["Forms User"]).await;
-    t.k.insert(&admin, "SignSettings", obj(json!({"sender_name": "Notary"}))).await.expect("Sign's settings");
+    t.k.insert(&admin, "SignSettings", obj(json!({"sender_name": "Notary", "public_url": "https://sign.notary.test/"}))).await.expect("Sign's settings");
     T { tenant, admin, owner, ..t.clone() }
 }
 
