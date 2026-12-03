@@ -14,6 +14,10 @@ record and notices), or declined, withdrawn or out of time (the owner is told on
 or deleted while it waits voids its request. The form needs the connector, a PDF service and an email question; it is not
 anonymous and its responses cannot be changed after sending. Not in this release: the payment question (it waits for Payments).
 
+## 0.9.1
+
+The app now says what an agent's calls are (AG-4). Survey invitations are marked as mail that leaves the installation: an invitation is Sending while its mail is queued and Sent once it is, inside the same transaction (a small code change in `src/invitation.rs`; what a person sees is unchanged). Publishing a form, allowing embedding, and changes to a form's owner, access or anonymity and to the anonymous minimum group stay a person's decision; withdrawing an invitation is destructive. The tables `forms_claim`, `forms_view`, `forms_autoresponse`, `forms_rate` and `forms_group` are listed as plain. Package `forms` 0.2.2. No database change.
+
 ## 0.9.0
 
 Needs the same platform as 0.8.1. Database change: `FormDraft`, `FormResponseRevision`, `FormInvitation`, `forms_group`, and
