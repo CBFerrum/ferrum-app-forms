@@ -1,0 +1,17 @@
+package: forms_payments
+version: 0.1.0
+label: Forms payment question
+description: A payment question in a form - the respondent pays through Payments after sending their answers, and nothing follows the response (its record, its notices) until the money is taken.
+depends: [forms, payments]
+field_prefix: fpay_
+# Payments' operations it calls through the platform's gate (src/payments.rs), at the versions it was built for.
+uses:
+  - {capability: payments.payment_intent.create, version: "^0.1"}
+  - {capability: payments.payment_intent.read, version: "^0.1"}
+  - {capability: payments.payment_intent.void, version: "^0.1"}
+  - {capability: payments.payment_account.read, version: "^0.1"}
+overlays:
+  - entity: Form
+    ops:
+      - {op: add_field, column: true, field: {name: fpay_account, type: link, to: PaymentAccount, label: Payment Account,
+          description: "The payment account (Payments) a payment question is paid through; the amount is in its currency"}}

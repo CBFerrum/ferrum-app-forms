@@ -56,6 +56,8 @@ export interface Fields {
   allow_save: boolean;
   allow_edit: "No" | "Until Closed" | "For Days";
   edit_days: number | null;
+  payment_minutes: number | null;
+  fpay_account: string;
   /** The other languages the form offers (codes, comma separated). */
   languages: string;
   /** Surveys: the score read back (NPS, CSAT, CES) and from which question; how long before a person is asked again; the invitation. */
@@ -137,6 +139,8 @@ export function fieldsOf(d: FormDoc): Fields {
     allow_save: d.allow_save === true,
     allow_edit: pick(d.allow_edit, ["No", "Until Closed", "For Days"], "No"),
     edit_days: n(d.edit_days),
+    payment_minutes: n(d.payment_minutes),
+    fpay_account: s(d.fpay_account),
     languages: s(d.languages),
     survey_metric: pick(d.survey_metric, ["None", "NPS", "CSAT", "CES"], "None"),
     metric_question: s(d.metric_question),

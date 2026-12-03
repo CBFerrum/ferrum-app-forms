@@ -372,7 +372,8 @@ export function Runner({ form, prefill, zone, workspace, send, keep, preview, re
                 <Field
                   key={q.key}
                   q={q}
-                  computed={walked.computed[q.key]}
+                  computed={walked.computed[q.type === "payment" ? (q.amount_question ?? q.key) : q.key]}
+                  currency={form.payment?.currency}
                   id={`${base}-${q.key}`}
                   zone={zone}
                   value={answers[q.key]}

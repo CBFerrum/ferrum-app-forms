@@ -6,7 +6,7 @@
        description: "Identifier of the answer (a-z, 0-9 and _, starting with a letter); derived from the label when left empty. Conditions, mappings, prefill and exports use it"}
     - {name: label, type: data, max_length: 500, in_list: true}
     - {name: question_type, type: select, required: true, default: short_text, in_list: true,
-       options: [short_text, long_text, email, phone, number, decimal, date, time, datetime, select, multi_select, checkbox, dropdown, rating, nps, likert, matrix, ranking, file, page_break, statement, calculated, ending, signature]}
+       options: [short_text, long_text, email, phone, number, decimal, date, time, datetime, select, multi_select, checkbox, dropdown, rating, nps, likert, matrix, ranking, file, page_break, statement, calculated, ending, payment, signature]}
     - {name: required, type: check, in_list: true}
     - {name: help_text, type: text, max_length: 2000}
     - {name: options, type: json,
@@ -37,6 +37,8 @@
     - {name: jump_rules, type: json,
        description: "page_break: a list of {\"if\": CEL condition, \"to\": key}, read in order as the page before it is left; the first that holds goes on at that later page_break or ending. None holds: the next page"}
     - {name: redirect_url, type: url, max_length: 2000, description: "ending: where respondents go after it (http or https; no answers in it)"}
+    - {name: amount, type: decimal, min: "0", description: "payment: a fixed amount, in the currency of the form's payment account"}
+    - {name: amount_question, type: data, max_length: 40, description: "payment: the key of an earlier calculated question that gives the amount (instead of amount)"}
     - {name: points, type: decimal, min: "0", max: "1000", description: "Quiz: points for a correct answer (default 1 when a correct answer is set)"}
     - {name: correct_answer, type: json,
        description: "Quiz: the correct answer, written like a response (short_text: a text or a list of accepted texts, case-insensitive). Never sent to respondents before they submit"}
@@ -103,6 +105,7 @@
     - {name: allow_edit, type: select, options: [No, Until Closed, For Days], default: No,
        description: "Respondents may change their response by the link they get after sending. Not on anonymous forms"}
     - {name: edit_days, type: int, min: 1, max: 365, description: "For Days: how long after sending a response may be changed"}
+    - {name: payment_minutes, type: int, min: 5, max: 10080, default: 60, description: "How long the payment page stays open after the answers are sent; a provider that needs longer gets longer"}
     - {name: group_fields, type: data, max_length: 500,
        description: "An anonymous survey's groups (department, location): keys an invitation's attributes may fill, so results can be split by them. Never filled from a link; results show no group under Forms Settings' minimum"}
     - {name: survey_metric, type: select, options: [None, NPS, CSAT, CES], default: None,
@@ -255,7 +258,7 @@
   form:
     - {label: Form, fields: [title, kind, status, slug, owner, description], tab: Form}
     - {label: Questions, fields: [questions], tab: Questions}
-    - {label: Responses, fields: [access, anonymous, opens_at, closes_at, response_limit, one_response_per, email_question, hidden_fields, group_fields, allow_save, allow_edit, edit_days], tab: Settings}
+    - {label: Responses, fields: [access, anonymous, opens_at, closes_at, response_limit, one_response_per, email_question, hidden_fields, group_fields, allow_save, allow_edit, edit_days, payment_minutes], tab: Settings}
     - {label: Survey, collapsible: true, fields: [survey_metric, metric_question, survey_cooldown_days, invitation_days, invitation_message], tab: Settings}
     - {label: Spam Protection, collapsible: true, fields: [min_fill_seconds, proof_of_work], tab: Settings}
     - {label: After Responding, fields: [confirmation_message, redirect_url, closed_message, notify_on_response, notify_users], tab: Settings}
@@ -316,6 +319,11 @@
        description: "A signature question: waiting for the respondent to sign, signed, or ended without it (withdrawn, declined or not signed in time). Nothing follows a response (its record, its notices) until it is signed"}
     - {name: signature_ref, type: data, read_only: true, max_length: 36, description: "The Sign request that asks the respondent to sign"}
     - {name: signed_document, type: attach, read_only: true, description: "The sealed PDF Sign made, copied here when the respondent has signed"}
+    - {name: payment_status, type: select, options: [Pending, Paid, Failed, Expired], read_only: true, in_filter: true,
+       description: "A payment question: waiting for the money, paid, or ended without it. Nothing follows a response (its record, its notices) until it is paid"}
+    - {name: payment_amount, type: decimal, read_only: true}
+    - {name: payment_currency, type: data, read_only: true, max_length: 3}
+    - {name: payment_ref, type: data, read_only: true, max_length: 36, description: "The payment (Payments) that asks the respondent for the money"}
   unique: [[form, session], [form, invitation]]
   indexes: [[form, submitted_at], [form, status], [subject_entity, subject_id]]
   actions:
@@ -363,6 +371,7 @@
     - {label: Answers, fields: [answers, hidden]}
     - {label: Quiz, fields: [score, max_score, quiz_result], visible_if: "doc.max_score > 0.0"}
     - {label: Signature, fields: [signature_status, signature_ref, signed_document], visible_if: "doc.signature_ref != null"}
+    - {label: Payment, fields: [payment_status, payment_amount, payment_currency, payment_ref], visible_if: "doc.payment_ref != null"}
     - {label: Follow-up, collapsible: true, fields: [record_entity, record_id, record_error, spam_reason]}
   list: {columns: [number, form, status, respondent_email, submitted_at], sort: submitted_at desc}
 

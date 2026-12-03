@@ -8,6 +8,7 @@ import {
   CircleDot,
   Equal,
   Flag,
+  CreditCard,
   PenLine,
   ChevronsUpDown,
   Clock,
@@ -53,6 +54,7 @@ const ICONS: Record<Kind, LucideIcon> = {
   statement: TextQuote,
   calculated: Equal,
   ending: Flag,
+  payment: CreditCard,
   signature: PenLine,
 };
 

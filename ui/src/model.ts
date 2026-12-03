@@ -26,6 +26,7 @@ export type Kind =
   | "statement"
   | "calculated"
   | "ending"
+  | "payment"
   | "signature";
 
 export interface KindInfo {
@@ -61,6 +62,7 @@ export const KINDS: KindInfo[] = [
   { kind: "calculated", get label() { return t("Calculation"); }, get hint() { return t("A total worked out from earlier answers"); }, group: "More" },
   { kind: "statement", get label() { return t("Text block"); }, get hint() { return t("Words to read, no answer"); }, group: "More" },
   { kind: "ending", get label() { return t("Ending"); }, get hint() { return t("Where the form ends, and what it says"); }, group: "More" },
+  { kind: "payment", get label() { return t("Payment"); }, get hint() { return t("They pay after sending, through Payments"); }, group: "More" },
   { kind: "signature", get label() { return t("Signature"); }, get hint() { return t("They sign their answers, through Sign"); }, group: "More" },
   { kind: "page_break", get label() { return t("Page break"); }, get hint() { return t("Start a new page"); }, group: "More" },
 ];
@@ -72,7 +74,7 @@ const BY_KIND = new Map(KINDS.map((k) => [k.kind, k]));
 export const kindLabel = (k: string): string => BY_KIND.get(k as Kind)?.label ?? k;
 
 /** Respondents answer it (page breaks and text blocks only structure the form). */
-export const answerable = (k: Kind): boolean => k !== "page_break" && k !== "statement" && k !== "ending" && k !== "signature";
+export const answerable = (k: Kind): boolean => k !== "page_break" && k !== "statement" && k !== "ending" && k !== "payment" && k !== "signature";
 
 /** Whether the respondent answers it (a calculation is worked out, never typed). */
 export const sent = (k: Kind): boolean => answerable(k) && k !== "calculated";
@@ -130,6 +132,9 @@ export interface PQuestion {
   jump_rules?: { if: string; to: string }[];
   /** ending: where respondents go after it. */
   redirect_url?: string;
+  /** payment: a fixed amount, or the earlier calculated question that gives it. */
+  amount?: string | null;
+  amount_question?: string | null;
   /** The form's language, as labels to show: what is sent stays in `options`, `columns` and `rows`. */
   option_labels?: string[];
   column_labels?: string[];
@@ -139,6 +144,8 @@ export interface PQuestion {
 export type Layout = "pages" | "single";
 
 export interface PForm {
+  /** A payment question's currency (the form's payment account's), for the words "You pay …". */
+  payment?: { currency: string | null } | null;
   slug: string;
   title: string;
   description?: string | null;
@@ -205,4 +212,6 @@ export interface Receipt {
   edit_token?: string;
   /** A signature question: the page where the respondent signs their answers (Sign's). */
   sign_url?: string;
+  /** A payment question: Payments' own page, where the respondent pays. */
+  pay_url?: string;
 }

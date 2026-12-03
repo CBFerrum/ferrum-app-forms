@@ -314,6 +314,7 @@ fn catalog() -> Catalog {
     let mut packages = ferrum_domain::packages().expect("platform packages");
     packages.extend(ferrum_app_erp::packages().expect("ERP's packages"));
     packages.extend(ferrum_app_sign::packages().expect("Sign's packages"));
+    packages.extend(ferrum_app_payments::packages().expect("Payments' packages"));
     packages.extend(ferrum_app_forms::packages().expect("app packages"));
     packages.extend(ferrum_app_comms::packages().expect("mail packages"));
     Catalog::from_packages(packages).expect("catalog")
@@ -331,6 +332,9 @@ fn hooks() -> HookRegistry {
     let sign_packages: Vec<String> = ferrum_app_sign::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
     hooks.app("sign", &sign_packages, ferrum_app_sign::register);
     hooks.own("sign", &sign_packages);
+    // Payments, for the workspaces that have it, and Forms' connector with it.
+    hooks.app("payments", &[], ferrum_app_payments::register);
+    hooks.own("payments", &ferrum_app_payments::packages().unwrap().iter().map(|p| p.name().to_string()).collect::<Vec<_>>());
     hooks.app("forms", &[], ferrum_app_forms::register);
     hooks.own("forms", &ferrum_app_forms::packages().unwrap().iter().map(|p| p.name().to_string()).collect::<Vec<_>>());
     hooks.app("comms", &[], ferrum_app_comms::register);
@@ -387,6 +391,7 @@ async fn scenario() {
     drafts_and_edits(&t).await;
     a_portal_person_saves_and_changes_as_the_public(&t).await;
     a_signature_question_goes_through_sign(&t).await;
+    a_payment_question_goes_through_payments(&t).await;
     a_form_answers_in_the_respondents_language(&t).await;
     filters_and_cross_tabs(&t).await;
     anonymous_results_refuse_small_groups(&t).await;
@@ -2622,4 +2627,207 @@ async fn a_signature_question_goes_through_sign(t: &T) {
     assert_eq!(n.get("SignRequest", request).await["status"], json!("Voided"));
     n.drain().await;
     assert_eq!((n.get("FormResponse", rid).await["signature_status"].clone(), n.notifications(&n.owner, rid).await), (json!("Declined"), 0));
+}
+
+// ───────────────────────────── a payment question (forms_payments, Payments) ─────────────────────────────
+
+/// A decimal as a record carries it (text or number).
+fn dec(v: &Value) -> rust_decimal::Decimal {
+    v.as_str().map_or_else(|| v.to_string(), str::to_string).parse().unwrap_or_else(|_| panic!("not a decimal: {v}"))
+}
+
+/// A person at a screen, as people who decide on money are.
+async fn at_screen(k: &Kernel, ctx: &Ctx) -> Ctx {
+    use ferrum_kernel::zones::{Credential, Entry, Placed, Zones};
+    let entry = Arc::new(Entry { zones: Arc::new(Zones::default()), placed: Placed::Nowhere, address: "10.1.2.3".into(), credential: Credential::Cookie });
+    k.request_ctx_as(ctx.tenant, ctx.user, None, ctx.request_id.clone(), &entry, true).await.expect("at a screen")
+}
+
+/// Every job due, taking only rows no other runner holds.
+async fn run_jobs(k: &Kernel) {
+    for _ in 0..20 {
+        let mut tx = k.db.system_tx().await.expect("tx");
+        sqlx::query("update job set run_at = now() where id in (select id from job where status = 'queued' and run_at > now() for update skip locked)")
+            .execute(&mut *tx)
+            .await
+            .expect("jobs due");
+        tx.commit().await.expect("commit");
+        if k.run_jobs_once(4).await.unwrap_or(0) == 0 {
+            break;
+        }
+    }
+}
+
+/// A workspace with Payments and Forms' connector: a company, a manual payment account in INR, a person who marks money received.
+struct Shop {
+    n: T,
+    account: Uuid,
+    cashier: Ctx,
+}
+
+async fn shop(t: &T) -> Shop {
+    let tenant =
+        t.k.create_tenant(NewTenant {
+            slug: "shop".into(),
+            name: "Shop".into(),
+            admin_email: "admin@shop.test".into(),
+            admin_password: "Correct-Horse-9".into(),
+            admin_name: None,
+            packages: vec!["forms".into(), "forms_payments".into(), "payments".into()],
+            settings: Some(json!({"timezone": "Asia/Kolkata"})),
+        })
+        .await
+        .expect("a workspace with Payments");
+    let session = t.k.login("shop", "admin@shop.test", "Correct-Horse-9").await.expect("login");
+    let admin = t.k.load_ctx(tenant, session.user, Some(session.token_version), "it".into()).await.expect("ctx");
+    let owner = user(&t.k, &admin, tenant, "owner@shop.test", "Sam Shopkeeper", &["Forms User"]).await;
+    let n = T { tenant, admin: admin.clone(), owner, ..t.clone() };
+    let a = at_screen(&n.k, &admin).await;
+    let inr = n.find_one("Currency", json!({"code": "INR"})).await;
+    let company = uid(&n.insert(&a, "Company", json!({"company_name": "Shop Co", "abbr": "SC", "default_currency": inr["id"]})).await);
+    let bank = n.find_one("Account", json!({"account_name": "Primary Bank", "company": company.to_string()})).await;
+    let account = uid(&n
+        .insert(
+            &a,
+            "PaymentAccount",
+            json!({"account_name": "Bank transfer", "company": company.to_string(), "currency": inr["id"], "capture": "Automatic",
+                   "clearing_account": bank["id"], "instructions": "Pay to account 12345"}),
+        )
+        .await);
+    run_jobs(&n.k).await;
+    let cashier = user(&n.k, &admin, tenant, "cashier@shop.test", "Cass Cashier", &["Payments Manager"]).await;
+    let cashier = at_screen(&n.k, &cashier).await;
+    Shop { n, account, cashier }
+}
+
+/// The respondent pays after sending, through Payments: the amount is the server's, the response waits for the money, and
+/// Payments' events (hints, read back, each once) move it forward only.
+async fn a_payment_question_goes_through_payments(t: &T) {
+    let s = shop(t).await;
+    let n = &s.n;
+    // Without the connector no form with a payment question is published (the first words of `unavailable`).
+    let plain = t
+        .insert(&t.owner, "Form", json!({"title": "No Payments", "questions": [{"key": "pay", "label": "Fee", "question_type": "payment", "amount": "5"}]}))
+        .await;
+    let e = t.k.run_action(&t.owner, "Form", uid(&plain), "publish", json!({})).await.unwrap_err();
+    assert!(format!("{e:?}").contains("forms_payments"), "without_the_connector_a_payment_form_is_not_published: {e:?}");
+    let form = |title: &str, extra: Value| {
+        let mut v = json!({"title": title, "min_fill_seconds": 0, "fpay_account": s.account.to_string(), "questions": [
+            {"key": "qty", "label": "Quantity", "question_type": "number", "required": true},
+            {"key": "total", "label": "Total", "question_type": "calculated", "formula": "[qty] * 250"},
+            {"key": "pay", "label": "Your order", "question_type": "payment", "amount_question": "total"}]});
+        v.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap());
+        v
+    };
+    let order = n.published(&n.owner, form("Order", json!({}))).await;
+    let slug = order["slug"].as_str().unwrap().to_string();
+    let intents = "select count(*) from e_payment_intent where tenant_id = $1 and source_id = $2::text";
+
+    // the_amount_is_computed_on_the_server
+    let (_, token) = n.open(None, &slug).await;
+    let forged = n.send(None, &slug, &token, json!({"qty": 3, "total": "1"})).await.unwrap_err();
+    assert_eq!(fields(&forged), ["total"], "a calculated value sent by a client is refused");
+    let receipt = n.respond(None, &slug, json!({"qty": 3})).await;
+    assert!(receipt["pay_url"].as_str().is_some_and(|u| !u.is_empty()), "{receipt}");
+    let resp = n.response(&receipt).await;
+    let rid = uid(&resp);
+    assert_eq!((resp["payment_status"].clone(), dec(&resp["payment_amount"]), resp["payment_currency"].clone()), (json!("Pending"), 750.into(), json!("INR")));
+    let pi: Uuid = resp["payment_ref"].as_str().expect("its payment").parse().unwrap();
+    let p = n.get("PaymentIntent", pi).await;
+    assert_eq!(
+        (dec(&p["amount"]), p["source_entity"].clone(), p["source_id"].clone(), p["purpose"].clone()),
+        (750.into(), json!("FormResponse"), json!(rid.to_string()), json!("form"))
+    );
+    assert_eq!(n.count(intents, rid).await, 1, "one payment");
+
+    // follow_up_waits_for_payment
+    n.drain().await;
+    assert_eq!(n.notifications(&n.owner, rid).await, 0, "nothing follows a response until it is paid");
+    assert!(n.get("FormResponse", rid).await["notified_at"].is_null());
+    n.action(&s.cashier, "PaymentIntent", pi, "mark_received", json!({"amount": "750", "reference": "TRF-1"})).await;
+    n.drain().await;
+    assert_eq!(n.get("FormResponse", rid).await["payment_status"], json!("Paid"));
+    assert_eq!(n.notifications(&n.owner, rid).await, 1);
+    assert!(!n.get("FormResponse", rid).await["notified_at"].is_null());
+
+    // paid_once_whatever_the_event_repeats: the same event again, with new ids, does nothing more
+    for _ in 0..2 {
+        let mut tx = n.k.db.tenant_tx(n.tenant).await.unwrap();
+        let payload = json!({"intent": pi.to_string(), "source_entity": "FormResponse", "source_id": rid.to_string(), "purpose": "form", "status": "Captured"});
+        ferrum_kernel::outbox::enqueue(&mut tx, n.tenant, "payments.intent_captured", Some("PaymentIntent"), Some(pi), payload).await.unwrap();
+        tx.commit().await.unwrap();
+        n.drain().await;
+    }
+    assert_eq!(
+        (n.notifications(&n.owner, rid).await, n.get("FormResponse", rid).await["payment_status"].clone()),
+        (1, json!("Paid")),
+        "one notice, still paid"
+    );
+
+    // a_payment_of_another_response_changes_nothing: an event whose intent is not the response's payment
+    let receipt2 = n.respond(None, &slug, json!({"qty": 1})).await;
+    let second = n.response(&receipt2).await;
+    let (rid2, pi2): (Uuid, Uuid) = (uid(&second), second["payment_ref"].as_str().unwrap().parse().unwrap());
+    {
+        let mut tx = n.k.db.tenant_tx(n.tenant).await.unwrap();
+        let payload =
+            json!({"intent": pi.to_string(), "source_entity": "FormResponse", "source_id": rid2.to_string(), "purpose": "form", "status": "Captured"});
+        ferrum_kernel::outbox::enqueue(&mut tx, n.tenant, "payments.intent_captured", Some("PaymentIntent"), Some(pi), payload).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    n.drain().await;
+    assert_eq!(n.get("FormResponse", rid2).await["payment_status"], json!("Pending"), "another payment's event moves nothing");
+
+    // money_after_expiry_is_returned_and_the_response_stays_expired: the payment is voided, the response ends Expired and
+    // the owner hears once; a capture event after that moves nothing
+    let system = Ctx::system(n.tenant, n.k.registry.schema(n.tenant).await.unwrap());
+    n.k.run_action(&system, "PaymentIntent", pi2, "void", json!({"reason": "test"})).await.expect("void");
+    n.drain().await;
+    run_jobs(&n.k).await;
+    n.drain().await;
+    assert_eq!(n.get("FormResponse", rid2).await["payment_status"], json!("Expired"));
+    assert_eq!(n.notifications(&n.owner, rid2).await, 1, "told once, no record");
+    {
+        let mut tx = n.k.db.tenant_tx(n.tenant).await.unwrap();
+        let payload =
+            json!({"intent": pi2.to_string(), "source_entity": "FormResponse", "source_id": rid2.to_string(), "purpose": "form", "status": "Captured"});
+        ferrum_kernel::outbox::enqueue(&mut tx, n.tenant, "payments.intent_captured", Some("PaymentIntent"), Some(pi2), payload).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    n.drain().await;
+    assert_eq!((n.get("FormResponse", rid2).await["payment_status"].clone(), n.notifications(&n.owner, rid2).await), (json!("Expired"), 1));
+
+    // the_limit_counts_pending_not_expired
+    let limited = n.published(&n.owner, form("Limited", json!({"response_limit": 1}))).await;
+    let lslug = limited["slug"].as_str().unwrap().to_string();
+    let first = n.respond(None, &lslug, json!({"qty": 1})).await;
+    let (_, token) = n.open(None, &lslug).await;
+    assert!(n.send(None, &lslug, &token, json!({"qty": 1})).await.is_err(), "a Pending response holds the place");
+    let held = n.response(&first).await;
+    let held_pi: Uuid = held["payment_ref"].as_str().unwrap().parse().unwrap();
+    n.k.run_action(&system, "PaymentIntent", held_pi, "void", json!({"reason": "test"})).await.expect("void");
+    n.drain().await;
+    run_jobs(&n.k).await;
+    n.drain().await;
+    n.k.update(&n.admin, "Form", uid(&limited), obj(json!({"status": "Published"})), None).await.expect("reopened");
+    let (_, token) = n.open(None, &lslug).await;
+    assert!(n.send(None, &lslug, &token, json!({"qty": 1})).await.is_ok(), "an Expired response gives its place back");
+
+    // a_refused_payment_writes_no_response: a disabled account refuses the payment, nothing is kept
+    let off = uid(
+        &n.insert(
+            &at_screen(&n.k, &n.admin).await,
+            "PaymentAccount",
+            json!({"account_name": "Off", "company": n.get("PaymentAccount", s.account).await["company"], "currency": n.get("PaymentAccount", s.account).await["currency"],
+                   "clearing_account": n.get("PaymentAccount", s.account).await["clearing_account"], "disabled": true}),
+        )
+        .await,
+    );
+    let broken = n.published(&n.owner, form("Broken", json!({"fpay_account": off.to_string()}))).await;
+    let before = n.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", uid(&broken)).await;
+    let (_, token) = n.open(None, broken["slug"].as_str().unwrap()).await;
+    let e = n.send(None, broken["slug"].as_str().unwrap(), &token, json!({"qty": 1})).await.unwrap_err();
+    assert_eq!(e.code(), "unavailable", "{e:?}");
+    assert!(e.to_string().contains("payments cannot be taken right now"), "{e}");
+    assert_eq!(n.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", uid(&broken)).await, before, "no response was kept");
 }

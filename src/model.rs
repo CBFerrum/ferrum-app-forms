@@ -64,11 +64,13 @@ pub enum Kind {
     Calculated,
     /// Where the form ends: a title, a message and a page to go to.
     Ending,
+    /// The respondent pays after sending, through Payments: the label says what for. It has no answer of its own.
+    Payment,
     /// The respondent signs their answers through Sign: the label is the statement they sign. It has no answer of its own.
     Signature,
 }
 
-const KINDS: [(Kind, &str); 24] = [
+const KINDS: [(Kind, &str); 25] = [
     (Kind::ShortText, "short_text"),
     (Kind::LongText, "long_text"),
     (Kind::Email, "email"),
@@ -92,6 +94,7 @@ const KINDS: [(Kind, &str); 24] = [
     (Kind::Statement, "statement"),
     (Kind::Calculated, "calculated"),
     (Kind::Ending, "ending"),
+    (Kind::Payment, "payment"),
     (Kind::Signature, "signature"),
 ];
 
@@ -113,7 +116,7 @@ impl Kind {
 
     /// Whether it has an answer kept with the response (page breaks, statements and endings only structure the form).
     pub fn answerable(self) -> bool {
-        !matches!(self, Kind::PageBreak | Kind::Statement | Kind::Ending | Kind::Signature)
+        !matches!(self, Kind::PageBreak | Kind::Statement | Kind::Ending | Kind::Payment | Kind::Signature)
     }
 
     /// Whether the respondent sends its answer (a calculated one is worked out on the server).
@@ -218,6 +221,9 @@ pub struct Question {
     pub jumps: Vec<Jump>,
     /// ending: where respondents go after it.
     pub redirect_url: Option<String>,
+    /// payment: a fixed amount, or the key of an earlier calculated question that gives it.
+    pub amount: Option<Decimal>,
+    pub amount_question: Option<String>,
 }
 
 impl Question {
@@ -256,6 +262,8 @@ impl Question {
             option_values: vec![],
             jumps: vec![],
             redirect_url: None,
+            amount: None,
+            amount_question: None,
         }
     }
 
@@ -316,6 +324,10 @@ impl Question {
                 put("jump_rules", json!(self.jumps.iter().map(|j| json!({"if": j.source, "to": j.to})).collect::<Vec<_>>()));
             }
             Kind::Ending => put("redirect_url", json!(self.redirect_url)),
+            Kind::Payment => {
+                put("amount", json!(self.amount.map(|a| a.normalize().to_string())));
+                put("amount_question", json!(self.amount_question));
+            }
             _ => {}
         }
         if !self.option_values.is_empty() {
@@ -338,6 +350,11 @@ pub struct Definition {
 impl Definition {
     pub fn question(&self, key: &str) -> Option<&Question> {
         self.questions.iter().find(|q| q.key == key && q.kind.answerable())
+    }
+
+    /// The form's payment question, if it has one.
+    pub fn payment(&self) -> Option<&Question> {
+        self.questions.iter().find(|q| q.kind == Kind::Payment)
     }
 
     /// The form's signature question, if it has one.
@@ -388,6 +405,43 @@ impl Definition {
             }
             if kind == Kind::Ending && q.label.is_empty() {
                 err("label", "give the ending a title".into());
+            }
+            if kind == Kind::Payment {
+                if q.label.is_empty() {
+                    err("label", "write what the respondent pays for".into());
+                }
+                if !text(r, "visible_if").is_empty() {
+                    err("visible_if", "the payment is always asked: a form that ends sooner leaves it out with a jump".into());
+                }
+                if kinds[..i].contains(&Kind::Payment) {
+                    err("question_type", "a form has one payment question".into());
+                }
+                if kinds[i + 1..].iter().any(|k| k.answerable()) {
+                    err("question_type", "the payment comes after every question the respondent answers".into());
+                }
+                if kinds.contains(&Kind::Signature) {
+                    err("question_type", "a form asks for a payment or a signature, not both".into());
+                }
+                let fixed = match r.get("amount") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(t)) if t.trim().is_empty() => None,
+                    Some(v) => match v.as_str().map_or_else(|| v.to_string(), |t| t.trim().to_string()).parse::<Decimal>() {
+                        Ok(a) if a >= Decimal::ZERO => Some(a),
+                        _ => {
+                            err("amount", "an amount of money, not less than nothing".into());
+                            None
+                        }
+                    },
+                };
+                let from = Some(text(r, "amount_question")).filter(|k| !k.is_empty());
+                match (fixed, from) {
+                    (Some(a), None) => q.amount = Some(a),
+                    (None, Some(key)) if keys[..i].iter().zip(&kinds[..i]).any(|(k, kind)| *k == key && *kind == Kind::Calculated) => {
+                        q.amount_question = Some(key.to_string())
+                    }
+                    (None, Some(_)) => err("amount_question", "the amount comes from a calculated question earlier in the form".into()),
+                    _ => err("amount", "give an amount or the calculated question that gives it, not both".into()),
+                }
             }
             if kind == Kind::Signature {
                 if q.label.is_empty() {
@@ -791,6 +845,31 @@ mod tests {
 
     fn has(errors: &[(String, usize, String)], field: &str, row: usize) -> bool {
         errors.iter().any(|(f, r, _)| f == field && *r == row)
+    }
+
+    #[test]
+    fn a_payment_question_is_last_and_alone() {
+        let qty = json!({"key": "qty", "label": "Quantity", "question_type": "number"});
+        let total = json!({"key": "total", "label": "Total", "question_type": "calculated", "formula": "[qty] * 250"});
+        let pay = |extra: Value| {
+            let mut v = json!({"key": "pay", "label": "Your order", "question_type": "payment"});
+            v.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap());
+            v
+        };
+        assert!(errors_of(json!([qty, total, pay(json!({"amount_question": "total"}))]), false).is_empty());
+        assert!(errors_of(json!([qty, pay(json!({"amount": "100.50"}))]), false).is_empty());
+        let said = |q: Value, row: usize, field: &str, words: &str| {
+            let errors = errors_of(q, false);
+            assert!(errors.iter().any(|(f, r, m)| f == field && *r == row && m.contains(words)), "{words}: {errors:?}");
+        };
+        said(json!([pay(json!({"amount": "5"})), qty]), 0, "question_type", "after every question");
+        said(json!([qty, pay(json!({"amount": "5"})), pay(json!({"key": "pay2", "amount": "5"}))]), 2, "question_type", "one payment question");
+        said(json!([qty, pay(json!({}))]), 1, "amount", "give an amount");
+        said(json!([qty, total, pay(json!({"amount": "5", "amount_question": "total"}))]), 2, "amount", "not both");
+        said(json!([qty, pay(json!({"amount_question": "qty"}))]), 1, "amount_question", "calculated question earlier");
+        said(json!([qty, pay(json!({"amount": "5", "visible_if": "answers.qty > 1"}))]), 1, "visible_if", "always asked");
+        said(json!([qty, pay(json!({"amount": "-5"}))]), 1, "amount", "not less than nothing");
+        said(json!([qty, pay(json!({"amount": "5"})), {"key": "sig", "label": "I agree", "question_type": "signature"}]), 1, "question_type", "not both");
     }
 
     #[test]

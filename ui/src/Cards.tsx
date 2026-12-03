@@ -65,13 +65,13 @@ function Num({ id, label, value, onChange, min, max, hint }: { id: string; label
   );
 }
 
-function Text({ id, label, value, onChange, type = "text", hint, placeholder }: { id: string; label: string; value: string; onChange: (v: string) => void; type?: string; hint?: string; placeholder?: string }) {
+function Text({ id, label, value, onChange, type = "text", hint, placeholder, disabled }: { id: string; label: string; value: string; onChange: (v: string) => void; type?: string; hint?: string; placeholder?: string; disabled?: boolean }) {
   return (
     <div className="field">
       <label className="field-label" htmlFor={id}>
         {isolate(label)}
       </label>
-      <input id={id} className="input" type={type} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      <input id={id} className="input" type={type} value={value} placeholder={placeholder} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
       {hint && <p className="field-hint">{isolate(hint)}</p>}
     </div>
   );
@@ -250,6 +250,28 @@ function Specifics({ row, update, list, earlier, later }: { row: QRow; update: (
       return <Formula id={id} row={row} update={update} list={list} earlier={earlier} />;
     case "page_break":
       return <Jumps id={id} row={row} update={update} list={list} later={later} />;
+    case "payment": {
+      const totals = earlier.filter((r) => r.question_type === "calculated");
+      return (
+        <>
+          <Text id={`${id}-amount`} label={tr("Amount")} value={row.amount} disabled={!!row.amount_question} onChange={(v) => update({ amount: v })} placeholder="250.00" hint={tr("In the currency of the form's payment account.")} />
+          <div className="field">
+            <label className="field-label" htmlFor={`${id}-from`}>
+              {tr("Or from a calculated question")}
+            </label>
+            <select id={`${id}-from`} className="select" value={row.amount_question} onChange={(e) => update({ amount_question: e.target.value, amount: e.target.value ? "" : row.amount })}>
+              <option value="">{tr("None")}</option>
+              {totals.map((r) => (
+                <option key={r.uid} value={r.key}>
+                  {isolate(r.label.trim() || r.key)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Err list={[...list("amount"), ...list("amount_question")]} />
+        </>
+      );
+    }
     case "ending":
       return (
         <>
@@ -559,7 +581,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
           </span>
           <span className="fm-card-title">
             {page ? <strong>{tr("Page {pageNo}", { pageNo })}</strong> : number ? <span className="fm-num">{number}.</span> : null}
-            <span className={title || page ? undefined : "faint"}>{title || (page ? "" : kind === "statement" ? tr("Write the text") : kind === "signature" ? tr("Write what they sign") : tr("Write the question"))}</span>
+            <span className={title || page ? undefined : "faint"}>{title || (page ? "" : kind === "statement" ? tr("Write the text") : kind === "signature" ? tr("Write what they sign") : kind === "payment" ? tr("Write what they pay for") : tr("Write the question"))}</span>
           </span>
           <span className="fm-card-tags">
             {row.required && answerable(kind) && (
@@ -625,7 +647,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
             <>
               <div className="field">
                 <label className="field-label" htmlFor={`${body}-label`}>
-                  {kind === "statement" ? tr("Heading") : kind === "signature" ? tr("What they sign") : tr("Question")}
+                  {kind === "statement" ? tr("Heading") : kind === "signature" ? tr("What they sign") : kind === "payment" ? tr("What they pay for") : tr("Question")}
                 </label>
                 <input
                   id={`${body}-label`}
@@ -633,7 +655,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
                   className="input"
                   value={row.label}
                   maxLength={500}
-                  placeholder={kind === "statement" ? tr("A heading (optional)") : kind === "signature" ? tr("I confirm these answers are mine") : tr("What would you like to ask?")}
+                  placeholder={kind === "statement" ? tr("A heading (optional)") : kind === "signature" ? tr("I confirm these answers are mine") : kind === "payment" ? tr("Your order") : tr("What would you like to ask?")}
                   onChange={(e) => update({ label: e.target.value })}
                   onBlur={() => onChange(nameFromLabel(rows, index))}
                 />
@@ -660,7 +682,7 @@ function Card({ row, index, rows, quiz, open, fresh, usedElsewhere, showProblems
                   )}
                 </div>
               )}
-              {kind !== "signature" && <Logic key={`logic-${row.uid}`} rows={rows} index={index} onChange={(cel) => update({ visible_if: cel })} />}
+              {kind !== "signature" && kind !== "payment" && <Logic key={`logic-${row.uid}`} rows={rows} index={index} onChange={(cel) => update({ visible_if: cel })} />}
               <Err list={list("visible_if")} />
               {quiz && gradable(kind) && <Correct row={row} update={update} />}
               {quiz && gradable(kind) && <Err list={[...list("correct_answer"), ...list("points")]} />}

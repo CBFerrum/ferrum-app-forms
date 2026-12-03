@@ -62,8 +62,15 @@ export function QuizResultView({ result, types }: { result: QuizResult; types?: 
 /** Thanks, the reference of the response, a quiz's result, and the redirect its owner asked for. */
 export function Thanks({ receipt, form, preview, resultLink, editLink, onAgain }: { receipt: Receipt; form: PForm; preview?: boolean; resultLink?: string; editLink?: string; onAgain?: () => void }) {
   // A signature question: they sign before anything else, on the page Sign gives (a refused address is not followed).
-  const sign = preview ? null : safeRedirect(receipt.sign_url);
-  const next = preview || sign ? null : safeRedirect(receipt.redirect_url);
+  const pay = preview ? null : safeRedirect(receipt.pay_url);
+  const sign = preview || pay ? null : safeRedirect(receipt.sign_url);
+  const next = preview || pay || sign ? null : safeRedirect(receipt.redirect_url);
+  // A payment question: they pay before anything else, on the page Payments gives (a refused address is not followed).
+  useEffect(() => {
+    if (!pay) return;
+    const t = setTimeout(() => window.location.assign(pay), 1500);
+    return () => clearTimeout(t);
+  }, [pay]);
   const [leaving, setLeaving] = useState(false);
   useEffect(() => {
     if (!next) return;
@@ -85,6 +92,13 @@ export function Thanks({ receipt, form, preview, resultLink, editLink, onAgain }
       </h2>
       <p className="fr-thanks-message">{isolate(message)}</p>
       {receipt.number && <p className="faint fr-ref">{tr("Reference {number}", { number: receipt.number })}</p>}
+      {pay && (
+        <p>
+          <a className="btn btn-primary btn-md" href={pay}>
+            {tr("Taking you to the payment page…")}
+          </a>
+        </p>
+      )}
       {sign && (
         <p>
           <a className="btn btn-primary btn-md" href={sign}>

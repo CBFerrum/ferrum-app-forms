@@ -5,7 +5,7 @@
 // are pages of their own, in the owner's words where they wrote some.
 
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, Lock, SearchX } from "lucide-react";
+import { CalendarClock, Check, Lock, SearchX } from "lucide-react";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { api, ApiError, bootstrap, shell, t as tr, isolate } from "@ferrum/client";
@@ -185,6 +185,16 @@ export function RespondPage() {
     );
   }
   if (!loaded) return <Loading />;
+  // Back from the payment page, or from signing: what was asked is being confirmed (Payments and Sign tell Forms when it is).
+  if (query.paid === "1" || query.signed === "1") {
+    return (
+      <Plain>
+        <Notice icon={<Check size={26} />} title={tr("Thank you")}>
+          {query.paid === "1" ? tr("Thank you. Your payment is being confirmed.") : tr("Thank you. Your signature is being recorded.")}
+        </Notice>
+      </Plain>
+    );
+  }
   if (loaded.kind === "missing") return <Missing workspace={workspace} />;
   if (loaded.kind === "signin") {
     return (

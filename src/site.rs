@@ -105,7 +105,7 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
         _ => None,
     };
     if let Some(limit) = form.response_limit {
-        let n: i64 = sqlx::query_scalar("select count(*) from e_form_response where tenant_id = $1 and form = $2 and status <> 'Spam'")
+        let n: i64 = sqlx::query_scalar("select count(*) from e_form_response where tenant_id = $1 and form = $2 and status <> 'Spam' and coalesce(payment_status, '') not in ('Failed', 'Expired')")
             .bind(sys.tenant)
             .bind(form.id)
             .fetch_one(&mut *tx)
@@ -157,6 +157,10 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
     .bind(sys.today())
     .execute(&mut *tx)
     .await?;
+    let payment = match form.def.payment() {
+        Some(_) => Some(json!({"currency": crate::payments::currency(k, sys, &mut tx, &form).await?})),
+        None => None,
+    };
     let work = if form.flag("proof_of_work") { Some(json!({"bits": settings_int(&mut tx, sys, "proof_of_work_bits", 18).await?})) } else { None };
     // The brand the form names (S4's Brand); without one the page wears the one its address gives.
     let brand = match form.text("brand").and_then(|b| b.parse::<Uuid>().ok()) {
@@ -179,10 +183,12 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
     let invitation = invited.as_ref().map(|i| json!({"state": if i.answered { "answered" } else { "open" }}));
     let draft =
         resumed.as_ref().map(|d| json!({"token": query(req, "resume"), "answers": d.get("answers"), "page": d.get("page"), "revision": d.get("revision")}));
-    Ok(
-        json!({"form": form.public_in(lang.as_deref()), "token": token::session_token(sessions.bytes(), sessions.version(), form.id, session), "prefill": prefill, "hidden": hidden,
-              "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand, "draft": draft, "invitation": invitation}),
-    )
+    let mut public = form.public_in(lang.as_deref());
+    if let Some(p) = payment {
+        public["payment"] = p;
+    }
+    Ok(json!({"form": public, "token": token::session_token(sessions.bytes(), sessions.version(), form.id, session), "prefill": prefill, "hidden": hidden,
+              "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand, "draft": draft, "invitation": invitation}))
 }
 
 /// `POST /f/{slug}/responses` `{token, answers, honeypot?}`.

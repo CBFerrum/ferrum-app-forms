@@ -1,0 +1,15 @@
+# Forms' connector with Payments: a form may ask the respondent to pay after sending. Offered where both are installed.
+id: forms-payments
+name: Forms Payment Question
+version: 0.1.0
+publisher: cbferrum
+summary: Ask the respondent to pay through Payments, and follow the response up once the money is taken
+categories: [productivity, finance]
+license: AGPL-3.0-only
+homepage: https://github.com/CBFerrum/ferrum-app-forms
+support: https://github.com/CBFerrum/ferrum-app-forms/issues
+runtime: native
+platform: ">=0.4.0, <0.5"
+requires: {forms: ">=0.11", payments: ">=0.3"}
+packages: [forms_payments]
+uninstall: ask

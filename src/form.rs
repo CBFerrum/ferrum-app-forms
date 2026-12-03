@@ -233,6 +233,10 @@ fn settings_errors(v: &FormView) -> Vec<FieldError> {
         }
         _ => {}
     }
+    // A payment is for what was sent: nothing may change it after it was paid for.
+    if v.def.payment().is_some() && matches!(v.text("allow_edit"), Some("Until Closed" | "For Days")) {
+        e.push(FieldError::new("allow_edit", "a response with a payment cannot be changed after sending: what was paid for would change"));
+    }
     // A signature is the respondent's: it needs their address, and nothing may change what they signed.
     if v.def.signature().is_some() {
         if v.anonymous {
@@ -452,6 +456,9 @@ impl DocHook for FormHook {
         let mut errors = view.def_errors.clone();
         errors.extend(settings_errors(&view));
         errors.extend(crate::lang::check(&view));
+        if view.status == "Published" && view.def.payment().is_some() {
+            errors.extend(crate::payments::unavailable(hc.ctx, &view).map(|why| FieldError::new("questions", why)));
+        }
         if view.status == "Published" && view.def.signature().is_some() {
             errors.extend(crate::signature::unavailable(hc.kernel, hc.ctx).map(|why| FieldError::new("questions", why)));
         }

@@ -45,6 +45,9 @@ export interface QRow {
   jump_rules: { if: string; to: string }[];
   /** ending: where respondents go after it. */
   redirect_url: string;
+  /** payment: a fixed amount, or the key of an earlier calculated question that gives it. */
+  amount: string;
+  amount_question: string;
 }
 
 export const uid = (): string => (typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `u${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`);
@@ -116,7 +119,7 @@ export function blankRow(kind: Kind, rows: QRow[], label = ""): QRow {
   const position = rows.length;
   return {
     uid: uid(),
-    key: answerable(kind) ? deriveKey(label, position, rows.map((r) => r.key)) : deriveKey(kind === "page_break" ? "page" : kind === "signature" ? "signature" : "text", position, rows.map((r) => r.key)),
+    key: answerable(kind) ? deriveKey(label, position, rows.map((r) => r.key)) : deriveKey(kind === "page_break" ? "page" : kind === "signature" ? "signature" : kind === "payment" ? "payment" : "text", position, rows.map((r) => r.key)),
     keyAuto: answerable(kind),
     label,
     question_type: kind,
@@ -144,6 +147,8 @@ export function blankRow(kind: Kind, rows: QRow[], label = ""): QRow {
     option_values: [],
     jump_rules: [],
     redirect_url: "",
+    amount: "",
+    amount_question: "",
     ...starter(kind),
   };
 }
@@ -197,6 +202,8 @@ export function rowFromDoc(r: Record<string, unknown>): QRow {
     option_values: listOf(r.option_values),
     jump_rules: jumpsOf(r.jump_rules),
     redirect_url: str(r.redirect_url),
+    amount: str(r.amount),
+    amount_question: str(r.amount_question),
   };
 }
 
@@ -247,6 +254,8 @@ export function rowToDoc(r: QRow): Record<string, unknown> {
     option_values: ["select", "dropdown", "multi_select", "likert"].includes(kind) && r.option_values.some((v) => v.trim()) ? r.option_values.map((v) => v.trim()) : null,
     jump_rules: kind === "page_break" && r.jump_rules.length ? r.jump_rules : null,
     redirect_url: kind === "ending" ? nul(r.redirect_url.trim()) : null,
+    amount: kind === "payment" ? nul(r.amount.trim()) : null,
+    amount_question: kind === "payment" ? nul(r.amount_question.trim()) : null,
   };
 }
 
@@ -277,6 +286,8 @@ export function changeKind(r: QRow, kind: Kind): QRow {
     option_values: ["select", "dropdown", "multi_select", "likert"].includes(kind) ? r.option_values : [],
     jump_rules: kind === "page_break" ? r.jump_rules : [],
     redirect_url: kind === "ending" ? r.redirect_url : "",
+    amount: kind === "payment" ? r.amount : "",
+    amount_question: kind === "payment" ? r.amount_question : "",
   };
 }
 
@@ -363,6 +374,8 @@ export function problems(rows: QRow[]): Problem[][] {
     if (answerable(kind) && !r.label.trim()) add("label", t("Write the question."));
     if (kind === "statement" && !r.label.trim() && !r.help_text.trim()) add("label", t("Write the text."));
     if (kind === "signature" && !r.label.trim()) add("label", t("Write what they sign."));
+    if (kind === "payment" && !r.label.trim()) add("label", t("Write what they pay for."));
+    if (kind === "payment" && !r.amount.trim() && !r.amount_question.trim()) add("amount", t("Give an amount or choose the question that gives it."));
     if (!KEY_PATTERN.test(r.key)) add("key", t("Use 1 to 40 of a to z, 0 to 9 and _, starting with a letter."));
     else if (keys.indexOf(r.key) !== i) add("key", t("Another question uses the ID \"{key}\".", { key: r.key }));
     if (hasOptions(kind)) {
@@ -483,6 +496,10 @@ export function toPublicQuestion(r: QRow): PQuestion {
   if (r.option_values.some((v) => v.trim())) q.option_values = r.option_values.map((v) => v.trim());
   if (kind === "page_break" && r.jump_rules.length) q.jump_rules = r.jump_rules.filter((j) => j.if.trim() && j.to);
   if (kind === "ending" && r.redirect_url.trim()) q.redirect_url = r.redirect_url.trim();
+  if (kind === "payment") {
+    if (r.amount.trim()) q.amount = r.amount.trim();
+    if (r.amount_question.trim()) q.amount_question = r.amount_question.trim();
+  }
   return q;
 }
 
