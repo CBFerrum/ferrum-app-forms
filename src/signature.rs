@@ -136,6 +136,7 @@ pub async fn start(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, resp: &D
         Err(e) if e.is_retryable() => Err(e),
         Err(e) => {
             tracing::warn!(response = %rid, "forms: Sign refused the signature request: {e}");
+            eprintln!("DIAG forms: Sign refused the signature request: {e:?}"); // diag: remove
             Err(Error::Unavailable("the signature cannot be asked for right now: nothing was kept, try again in a little while".into()))
         }
     }
