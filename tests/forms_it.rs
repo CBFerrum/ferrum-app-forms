@@ -2618,6 +2618,10 @@ async fn a_signature_question_goes_through_sign(t: &T) {
     assert_eq!(n.notifications(&n.owner, rid).await, 1);
     // Forward only: a later end of the same request moves nothing, and tells nobody again.
     sign_says(&n, "sign.request_declined", request, "FormResponse", rid, None).await;
+    // (Looked at here, before the next end: a later "completed" would put a wrongly moved response back and hide it.)
+    assert_eq!(n.get("FormResponse", rid).await["signature_status"], json!("Signed"), "a signed response is not declined afterwards");
+    sign_says(&n, "sign.request_expired", request, "FormResponse", rid, None).await;
+    assert_eq!(n.get("FormResponse", rid).await["signature_status"], json!("Signed"), "nor expired");
     sign_says(&n, "sign.request_completed", request, "FormResponse", rid, sealed["url"].as_str()).await;
     assert_eq!((n.get("FormResponse", rid).await["signature_status"].clone(), n.notifications(&n.owner, rid).await), (json!("Signed"), 1));
 
