@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.11.0
+
+Needs the same platform as 0.10.0, Sign 0.7 for the way back after signing, and Payments 0.3 for the payment question. Database
+change: `FormResponse.payment_status`, `payment_amount`, `payment_currency` and `payment_ref`; `FormQuestion.amount` and
+`amount_question`; `Form.payment_minutes`; `Form` takes a question of type `payment`; `Form.extra_check` is gone (nothing used it).
+New package `forms_payments` (the connector with Payments, `connectors/payments/app.yaml`, `fpay_account` on `Form`); `forms_sign`
+0.1.1. Interface changed; `ui/dist` rebuilt, Arabic and Hindi words added.
+
+- **A payment question.** A form may end with a payment: the amount is worked out on the server (a fixed amount or a calculated
+  question), the response waits Pending and Payments is asked for the payment in the same transaction; the respondent is sent to
+  Payments' page. Nothing follows the response (record, notices) until the money is taken; Payments' events are read back, each
+  once, and upkeep reads the payments it waits for. Failed or expired, the owner is told once and no record is made; a response
+  set aside voids its payment. A Pending response holds its place against the form's response limit; a failed or expired one gives it back.
+- **After signing**, the respondent comes back to the form's page, and a repeated submit gets its signing link (or payment page) again.
+- **The proof of work is the platform's** (`guard::work_done`, `/_shell/v1/guard.js`); Forms' own plug-in point for extra checks is gone.
+- **Invitations have no invented state:** an invitation made to go out now is Sent in the transaction that queues its mail.
+- **Four starting points** for the surveys other apps send (IT support satisfaction, Appointment feedback, Course evaluation) and a
+  site visit inspection checklist.
+- **Two operations for a custom front end:** `forms.form.open` and `forms.form_response.submit_answers`, for anyone through the
+  platform's customer door (a visitor role, a guard and a rate).
+
 ## 0.10.0
 
 Needs the same platform as 0.9.0, and Sign 0.6 for the signature question. Database change: `FormResponse.signature_status`,
