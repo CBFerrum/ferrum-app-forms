@@ -1298,6 +1298,9 @@ async fn surveys_as_operations(t: &T) {
     assert_eq!(first["status"], json!("Sent"), "{first}");
     let link = first["link"].as_str().expect("a link for delivery Link").to_string();
     assert!(link.contains("?i="), "{link}");
+    let stored = t.get("FormInvitation", first["invitation"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(stored["status"], json!("Sent"), "made to go out now, it is Sent in the transaction that queues its mail");
+    assert_eq!(t.count("select count(*) from e_form_invitation where tenant_id = $1 and form = $2 and status = 'Sending'", fid).await, 0);
     let again = t.k.invoke(&t.owner, ask(params("visit:1", "asha@example.test"), "s-2")).await.expect("again").result;
     assert_eq!(
         (again["status"].clone(), again["invitation"].clone(), again["link"].clone()),
