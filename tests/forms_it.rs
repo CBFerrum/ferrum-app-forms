@@ -2590,6 +2590,20 @@ async fn a_signature_question_goes_through_sign(t: &T) {
     assert_eq!((signer["email"].clone(), signer["delivery"].clone()), (json!("ana@example.test"), json!("Link")), "{signer}");
     n.drain().await;
     assert_eq!(n.notifications(&n.owner, rid).await, 0, "nothing follows a response until it is signed");
+    // The way back: Sign was told to send the respondent to the form's page (when the workspace has an https address for it).
+    if let Some(back) = asked["signers"][0]["return_url"].as_str() {
+        assert!(back.ends_with("?signed=1") && back.contains("/forms/f/"), "{back}");
+    }
+    // a_repeated_submit_gets_a_fresh_signing_link: the same session posted again is the same response, not a second
+    // request, and the respondent is given a link to sign by again.
+    let (_, token) = n.open(None, &slug).await;
+    let (_, once) = n.send(None, &slug, &token, answers("gus@example.test")).await.unwrap();
+    let (_, twice) = n.send(None, &slug, &token, answers("gus@example.test")).await.unwrap();
+    assert_eq!(twice["replayed"], json!(true), "{twice}");
+    assert!(twice["sign_url"].as_str().is_some_and(|u| !u.is_empty()), "a repeat gets a signing link again: {twice}");
+    let gus = uid(&n.response(&once).await);
+    assert_eq!(n.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", uid(&signed)).await, 2, "ana's and gus's, once each");
+    assert_eq!(n.count("select count(*) from e_sign_request where tenant_id = $1 and reference_id = $2::text", gus).await, 1, "one request");
     // A request Forms did not make for this response, and a record that is not a response, change nothing.
     sign_says(&n, "sign.request_completed", Uuid::now_v7(), "FormResponse", rid, None).await;
     sign_says(&n, "sign.request_completed", request, "Customer", rid, None).await;

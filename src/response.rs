@@ -532,11 +532,20 @@ pub async fn submit(k: &Kernel, sys: &Ctx, form: &FormView, inc: Incoming<'_>) -
     }
 }
 
-/// A repeated submit of a response still waiting for its money gets the same payment page again, so a lost answer strands
+/// A repeated submit of a response still waiting for its money gets the same payment page again, or for its signature a
+/// fresh signing link, so a lost answer strands
 /// no one: it is put on the response as `pay_url`, and only there (never stored).
 async fn relink(k: &Kernel, sys: &Ctx, tx: &mut Tx, doc: &mut Doc) -> Result<()> {
     if let Some(url) = crate::payments::link_again(k, sys, tx, doc).await? {
         doc.insert("pay_url".into(), json!(url));
+    }
+    // Waiting for its signature: a fresh link to Sign's page, the form's own page being the way back.
+    if s(doc, "signature_status") == Some("Pending") {
+        let form_id = id(doc, "form").ok_or_else(|| Error::internal("response without form"))?;
+        let form = FormView::from_doc(k.get_tx(sys, tx, "Form", form_id, false).await?, zone(&sys.schema.timezone))?;
+        if let Some(url) = crate::signature::link_again(k, sys, tx, &form, doc).await? {
+            doc.insert("sign_url".into(), json!(url));
+        }
     }
     Ok(())
 }

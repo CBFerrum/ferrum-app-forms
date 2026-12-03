@@ -116,12 +116,11 @@ pub async fn start(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, resp: &D
         "expires_on": tomorrow.to_string(),
         "send_on_create": true,
     });
+    let back = return_url(k, sys.tenant, &form.slug).await;
     let outcome = async {
         let made = call(k, sys, tx, CREATE, json!({"values": values}), format!("form-sign:{rid}")).await?;
         let request = id(&made, "id").ok_or_else(|| Error::internal("a sign request without an id"))?;
-        let link =
-            call(k, sys, tx, LINK, json!({"id": request.to_string(), "params": {"signer": ROLE, "minutes": LINK_MINUTES}}), format!("form-sign-link:{rid}"))
-                .await?;
+        let link = call(k, sys, tx, LINK, link_input(request, &back), format!("form-sign-link:{rid}")).await?;
         let url = link.get("url").and_then(Value::as_str).ok_or_else(|| Error::internal("a signing link without an address"))?.to_string();
         Ok::<_, Error>(Started { request, url })
     }
@@ -138,6 +137,38 @@ pub async fn start(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, resp: &D
             tracing::warn!(response = %rid, "forms: Sign refused the signature request: {e}");
             Err(Error::Unavailable("the signature cannot be asked for right now: nothing was kept, try again in a little while".into()))
         }
+    }
+}
+
+/// Where Sign sends the respondent after they sign or decline: the form's own page, when the workspace has an https address
+/// for it (Sign sends nobody anywhere else).
+async fn return_url(k: &Kernel, tenant: Uuid, slug: &str) -> Option<String> {
+    crate::site::page_link(k, tenant, slug, "?signed=1").await.ok().filter(|u| u.starts_with("https://"))
+}
+
+/// The `signing_link` call's input: the respondent's turn, for an hour, and the way back when there is one.
+fn link_input(request: Uuid, back: &Option<String>) -> Value {
+    let mut params = json!({"signer": ROLE, "minutes": LINK_MINUTES});
+    if let Some(url) = back {
+        params["return_url"] = json!(url);
+    }
+    json!({"id": request.to_string(), "params": params})
+}
+
+/// A repeated submit of a response still waiting for its signature gets a fresh signing link (one a minute at most): a lost
+/// answer strands no one. A request that ended, or whose turn it is not, gives none.
+pub async fn link_again(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, resp: &Doc) -> Result<Option<String>> {
+    let (Some("Pending"), Some(request), Some(rid)) =
+        (s(resp, "signature_status"), s(resp, "signature_ref").and_then(|r| r.parse::<Uuid>().ok()), id(resp, "id"))
+    else {
+        return Ok(None);
+    };
+    let back = return_url(k, sys.tenant, &form.slug).await;
+    let key = format!("form-sign-link:{rid}:{}", Utc::now().timestamp() / 60);
+    match call(k, sys, tx, LINK, link_input(request, &back), key).await {
+        Ok(link) => Ok(link.get("url").and_then(Value::as_str).map(str::to_string)),
+        Err(e) if e.is_retryable() => Err(e),
+        Err(_) => Ok(None),
     }
 }
 
