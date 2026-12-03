@@ -850,6 +850,17 @@ async fn templates_make_forms(t: &T) {
     );
     assert_eq!(form["questions"].as_array().unwrap().len(), 3);
     assert_eq!(form["passing_score"], quiz["passing_score"]);
+    // The starting points for the surveys other apps send: a course evaluation scores CSAT from its overall question.
+    for name in ["IT support satisfaction (CSAT)", "Appointment feedback", "Course evaluation", "Site visit inspection"] {
+        assert!(names.contains(&name.to_string()), "{names:?}");
+    }
+    let course = t.find_one("FormTemplate", json!({"template_name": "Course evaluation"})).await;
+    let made = t.action(&t.owner, "FormTemplate", uid(&course), "use_template", json!({})).await;
+    let evaluation = t.get("Form", made["id"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(
+        (evaluation["status"].clone(), evaluation["survey_metric"].clone(), evaluation["metric_question"].clone()),
+        (json!("Draft"), json!("CSAT"), json!("overall"))
+    );
     let staff = t.k.run_action(&t.staff, "FormTemplate", uid(&quiz), "use_template", json!({})).await;
     assert!(staff.is_err(), "without the right to make forms: {staff:?}");
     let e =

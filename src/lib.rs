@@ -140,6 +140,30 @@ mod tests {
     }
 
     #[test]
+    fn every_seed_template_parses() {
+        for pkg in super::packages().expect("app packages") {
+            for seed in pkg.manifest.seed.iter().filter(|s| s.entity == "FormTemplate") {
+                for record in &seed.records {
+                    let name = record.get("template_name").and_then(serde_json::Value::as_str).unwrap_or("?");
+                    let rows: Vec<_> = record["questions"].as_array().expect("questions").iter().map(|q| q.as_object().expect("a question").clone()).collect();
+                    let quiz = record.get("kind").and_then(serde_json::Value::as_str) == Some("Quiz");
+                    let (def, errors) = crate::model::Definition::parse(&rows, chrono_tz::UTC, quiz);
+                    assert!(errors.is_empty(), "{name}: {errors:?}");
+                    let metric = record.get("survey_metric").and_then(serde_json::Value::as_str).unwrap_or("None");
+                    if metric != "None" {
+                        let key = record.get("metric_question").and_then(serde_json::Value::as_str).unwrap_or_default();
+                        let kind = def.question(key).map(|q| q.kind);
+                        assert!(
+                            matches!(kind, Some(crate::model::Kind::Rating | crate::model::Kind::Nps)),
+                            "{name}: the metric question {key} is a rating or nps question"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_visible_action_has_a_contract() {
         for pkg in super::packages().expect("app packages") {
             for e in &pkg.entities {
