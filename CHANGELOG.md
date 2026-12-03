@@ -11,7 +11,7 @@ Arabic and Hindi words added.
 statement, Sign asks them to sign it, and the response waits (no record, no notice to the owner) until they have. When Sign says
 the request ended, the response moves once, forward only: signed (with Sign's sealed file as the response's own copy, then its
 record and notices), or declined, withdrawn or out of time (the owner is told once and no record is made). A response set aside
-or deleted while it waits voids its request. The form needs the connector, a PDF service and an email question; it is not
+or deleted while it waits voids its request. The form needs the connector, a PDF service, Sign's Public URL (Sign Settings: the signing link is built on it) and an email question; it is not
 anonymous and its responses cannot be changed after sending. Not in this release: the payment question (it waits for Payments).
 
 ## 0.9.1
