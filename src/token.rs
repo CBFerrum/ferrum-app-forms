@@ -8,7 +8,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ferrum_kernel::{Kernel, Result};
 use rand::Rng;
-use sha2::Sha256;
 use uuid::Uuid;
 
 /// A form session (the page a respondent opened) is accepted for a day.
@@ -258,28 +257,6 @@ pub async fn checked_prefill(k: &Kernel, tenant: Uuid, form: Uuid, token: &str, 
     }
 }
 
-/// Whether `nonce` solves the proof-of-work of a session `token`: SHA-256 of `token:nonce` starts with `bits` zero bits.
-/// No nonce is no work, whatever the token alone hashes to.
-pub fn work_done(token: &str, nonce: &str, bits: u32) -> bool {
-    use sha2::Digest;
-    if nonce.is_empty() || nonce.len() > 64 {
-        return false;
-    }
-    let digest = Sha256::digest(format!("{token}:{nonce}").as_bytes());
-    let mut left = bits;
-    for byte in digest {
-        if left == 0 {
-            return true;
-        }
-        let take = left.min(8);
-        if byte >> (8 - take) != 0 {
-            return false;
-        }
-        left -= take;
-    }
-    left == 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,24 +282,6 @@ mod tests {
         let body = serde_json::to_vec(&p).unwrap();
         let unversioned = format!("{}.{}", URL_SAFE_NO_PAD.encode(&body), URL_SAFE_NO_PAD.encode(keys::mac(&key, &prefill_message(form, &body))));
         assert!(read_prefill(form, &unversioned).is_none());
-    }
-
-    #[test]
-    fn work_vectors() {
-        // The page's solver is tested on the same vectors (ui/src/work.test.ts).
-        let vectors: Vec<serde_json::Value> = serde_json::from_str(include_str!("../ui/src/work.vectors.json")).unwrap();
-        for v in vectors {
-            assert!(work_done(v["token"].as_str().unwrap(), v["nonce"].as_str().unwrap(), v["bits"].as_u64().unwrap() as u32), "{v}");
-        }
-    }
-
-    #[test]
-    fn proof_of_work_counts_leading_zero_bits() {
-        let found = (0..200_000u32).map(|n| n.to_string()).find(|n| work_done("tok", n, 12)).expect("a solution");
-        assert!(work_done("tok", &found, 12) && work_done("tok", &found, 0));
-        assert!(!work_done("other", &found, 12) || work_done("other", &found, 12), "deterministic");
-        assert!(!work_done("tok", &"x".repeat(65), 0), "a nonce is short");
-        assert!((0..5000u32).all(|i| !work_done(&format!("t{i}"), "", 8)), "no work is no work, whatever the token hashes to");
     }
 
     #[test]

@@ -99,7 +99,6 @@
     - {name: email_question, type: data, max_length: 40, description: "Key of a required email question holding the respondent's address (for one response per email and the autoresponse)"}
     - {name: min_fill_seconds, type: int, default: 3, min: 0, max: 3600, description: "Responses sent sooner after the form was opened are kept as spam (0 = off)"}
     - {name: proof_of_work, type: check, description: "The respondent's browser does a small proof of work before sending (Forms Settings sets how much); no outside service is called"}
-    - {name: extra_check, type: data, max_length: 60, description: "The name of a check this server has (a captcha provider added later) that each public response must pass; empty = none"}
     - {name: allow_save, type: check, description: "Respondents may keep their answers on the server and come back by a link to finish (files are not kept in a draft). Not on anonymous forms"}
     - {name: allow_edit, type: select, options: [No, Until Closed, For Days], default: No,
        description: "Respondents may change their response by the link they get after sending. Not on anonymous forms"}
@@ -258,7 +257,7 @@
     - {label: Questions, fields: [questions], tab: Questions}
     - {label: Responses, fields: [access, anonymous, opens_at, closes_at, response_limit, one_response_per, email_question, hidden_fields, group_fields, allow_save, allow_edit, edit_days], tab: Settings}
     - {label: Survey, collapsible: true, fields: [survey_metric, metric_question, survey_cooldown_days, invitation_days, invitation_message], tab: Settings}
-    - {label: Spam Protection, collapsible: true, fields: [min_fill_seconds, proof_of_work, extra_check], tab: Settings}
+    - {label: Spam Protection, collapsible: true, fields: [min_fill_seconds, proof_of_work], tab: Settings}
     - {label: After Responding, fields: [confirmation_message, redirect_url, closed_message, notify_on_response, notify_users], tab: Settings}
     - {label: Autoresponse, collapsible: true, fields: [autoresponder, autoresponder_subject, autoresponder_message], tab: Settings}
     - {label: Quiz, fields: [passing_score, reveal_answers], tab: Settings, visible_if: "doc.kind == 'Quiz'"}

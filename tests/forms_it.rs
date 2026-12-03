@@ -704,33 +704,14 @@ async fn mapping_by_configuration(t: &T) {
 
 // ───────────────────────────── abuse protection without an outside service (DC-17) ─────────────────────────────
 
-struct Says(&'static str);
-
-#[async_trait::async_trait]
-impl ferrum_app_forms::guard::Check for Says {
-    fn name(&self) -> &str {
-        "says-ok"
-    }
-    async fn verify(&self, _k: &Kernel, p: &ferrum_app_forms::guard::Presented<'_>) -> ferrum_kernel::Result<bool> {
-        Ok(p.proof == Some(self.0))
-    }
-}
-
+/// A nonce that solves `token` at `bits`, found with the platform's own check.
 fn work(token: &str, bits: u32) -> String {
-    use sha2::Digest;
-    (0u64..)
-        .map(|n| n.to_string())
-        .find(|n| {
-            let d = sha2::Sha256::digest(format!("{token}:{n}").as_bytes());
-            let zeros = d.iter().take_while(|b| **b == 0).count() as u32 * 8 + d.iter().find(|b| **b != 0).map_or(0, |b| b.leading_zeros());
-            zeros >= bits
-        })
-        .unwrap()
+    (0u64..).map(|n| n.to_string()).find(|n| ferrum_kernel::guard::work_done(token, n, bits)).unwrap()
 }
 
 async fn abuse_guards(t: &T) {
     let settings = t.list(&t.admin, "FormsSettings", json!({})).await;
-    let values = json!({"proof_of_work_bits": 8, "responses_per_hour": 3});
+    let values = json!({"proof_of_work_bits": 12, "responses_per_hour": 3});
     match settings.first() {
         Some(s) => {
             t.k.update(&t.admin, "FormsSettings", uid(s), obj(values), None).await.unwrap();
@@ -746,14 +727,19 @@ async fn abuse_guards(t: &T) {
     )
     .await;
     let (v, token) = t.open(None, "guarded").await;
-    assert_eq!(v["proof_of_work"], json!({"bits": 8}));
+    assert_eq!(v["proof_of_work"], json!({"bits": 12}));
     let e = t.send(None, "guarded", &token, json!({"name": "Bot"})).await.unwrap_err();
     assert_eq!(fields(&e), ["work"], "no work, no response");
+    // The work of another session does not do for this one.
+    let (_, other_token) = t.open(None, "guarded").await;
+    let elsewhere = work(&other_token, 12);
+    let e = t.call(None, "POST", "/f/guarded/responses", Some(json!({"token": token, "work": elsewhere, "answers": {"name": "Bot"}}))).await.unwrap_err();
+    assert_eq!(fields(&e), ["work"], "work done for another token is no work");
     // Five at once from one address, three an hour: three are kept, two refused, none counted twice.
     let mut opened = Vec::new();
     for _ in 0..5 {
         let (_, token) = t.open(None, "guarded").await;
-        let w = work(&token, 8);
+        let w = work(&token, 12);
         opened.push((token, w));
     }
     let send = |i: usize| t.call(None, "POST", "/f/guarded/responses", Some(json!({"token": opened[i].0, "work": opened[i].1, "answers": {"name": "Person"}})));
@@ -762,21 +748,6 @@ async fn abuse_guards(t: &T) {
     let kept = results.iter().filter(|r| matches!(r, Ok((201, _)))).count();
     let refused = results.iter().filter(|r| matches!(r, Err(Error::TooManyRequests(_)))).count();
     assert_eq!((kept, refused), (3, 2), "{results:?}");
-    // A check the server has, named by a form: a captcha provider's place.
-    ferrum_app_forms::guard::register(Arc::new(Says("human")));
-    let e = t.k.insert(&t.owner, "Form", obj(json!({"title": "Nope", "extra_check": "nope"}))).await.unwrap_err();
-    assert_eq!(fields(&e), ["extra_check"]);
-    t.published(
-        &t.owner,
-        json!({"title": "Checked", "min_fill_seconds": 0, "extra_check": "says-ok",
-        "questions": [{"key": "name", "label": "Name", "question_type": "short_text"}]}),
-    )
-    .await;
-    let (_, token) = t.open(None, "checked").await;
-    let e = t.call(None, "POST", "/f/checked/responses", Some(json!({"token": token, "answers": {"name": "x"}, "check": "robot"}))).await.unwrap_err();
-    assert_eq!(fields(&e), ["check"]);
-    let (status, _) = t.call(None, "POST", "/f/checked/responses", Some(json!({"token": token, "answers": {"name": "x"}, "check": "human"}))).await.unwrap();
-    assert_eq!(status, 201);
     // Signed-in respondents and later forms are not held to these; the workspace's limit goes back.
     let settings = t.list(&t.admin, "FormsSettings", json!({})).await;
     t.k.update(&t.admin, "FormsSettings", uid(&settings[0]), obj(json!({"responses_per_hour": 30})), None).await.unwrap();

@@ -479,11 +479,6 @@ impl DocHook for FormHook {
                 _ => {}
             }
         }
-        if let Some(check) = s(doc, "extra_check")
-            && crate::guard::find(check).is_none()
-        {
-            errors.push(FieldError::new("extra_check", format!("this server has no check named {check}")));
-        }
         errors.extend(mapping::check(&hc.ctx.schema, &view.def, &view.hidden_keys(), s(doc, "target_entity"), &mapping::rows(doc)));
         if let Some(slug) = s(doc, "slug") {
             // The unique index decides under concurrency; this names the field for the editor.

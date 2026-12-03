@@ -15,7 +15,6 @@ import { Notice, QuizResultView } from "./Done";
 import type { Opened, QuizResult, Receipt } from "./model";
 import { Frame, Runner } from "./Runner";
 import { APP_BASE, closedState, editPath, formPath, loginPath, Refreshed, resultPath, siteBase } from "./site";
-import { solve } from "./work";
 
 /** Sooner than this after the page opened, the server keeps a response as spam (its default;
  *  src/response.rs): a person never gets there that fast, and a quick tap on a one-question
@@ -55,6 +54,33 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** What a response sends: the session, the answers, the trap, and what the opened form gave back to keep (its link's
  *  hidden values, a signed prefill's token) with the work it asked for. */
+
+/** The platform's proof of work (`/_shell/v1/guard.js`, `window.ferrumGuard`): its script is loaded once, while the person fills the form. */
+let guardScript: Promise<void> | null = null;
+export function loadGuard(): Promise<void> {
+  const g = window as { ferrumGuard?: unknown };
+  if (g.ferrumGuard) return Promise.resolve();
+  guardScript ??= new Promise<void>((resolve, reject) => {
+    const el = document.createElement("script");
+    el.src = "/_shell/v1/guard.js";
+    el.onload = () => resolve();
+    el.onerror = () => reject(new Error("the check that keeps robots out did not load"));
+    document.head.appendChild(el);
+  });
+  return guardScript;
+}
+
+/** A nonce that solves `token` at `bits`; a script that did not load sends none, and the server's own words say why. */
+export async function proofOfWork(token: string, bits: number): Promise<string | undefined> {
+  try {
+    await loadGuard();
+    return await (window as unknown as { ferrumGuard: { solve: (t: string, b: number) => Promise<string> } }).ferrumGuard.solve(token, bits);
+  } catch {
+    guardScript = null;
+    return undefined;
+  }
+}
+
 export function responseBody(
   o: Opened,
   token: string,
@@ -130,6 +156,11 @@ export function RespondPage() {
     token.current = opened?.token ?? "";
     sessionAt.current = Date.now();
   }, [opened?.token]);
+  // The platform's solver is fetched while the person fills the form in, when the form asks for work.
+  const needsWork = !!opened?.proof_of_work;
+  useEffect(() => {
+    if (needsWork) void loadGuard().catch(() => undefined);
+  }, [needsWork]);
   useEffect(() => {
     document.title = opened ? opened.form.title : loaded ? "Form" : tr("Opening the form…");
   }, [opened, loaded]);
@@ -201,7 +232,7 @@ export function RespondPage() {
     const wait = sessionAt.current + MIN_FILL_MS - Date.now();
     if (wait > 0) await sleep(wait);
     const o = loaded.opened;
-    const work = o.proof_of_work ? await solve(token.current, o.proof_of_work.bits) : undefined;
+    const work = o.proof_of_work ? await proofOfWork(token.current, o.proof_of_work.bits) : undefined;
     try {
       const more = { draft: draft.current.token, language: o.form.language, invitation: query.i };
       const receipt = await api.post<Receipt>(`${base}/f/${encodeURIComponent(slug)}/responses`, responseBody(o, token.current, answers, honeypot, work, more), { idempotencyKey: token.current });

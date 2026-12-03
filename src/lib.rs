@@ -17,7 +17,6 @@ mod draft;
 mod files;
 mod filter;
 mod form;
-pub mod guard;
 mod invitation;
 mod keys;
 mod lang;

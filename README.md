@@ -147,7 +147,6 @@ Ferrum Forms is for teams that collect information from customers, applicants, m
 - **Honeypot and minimum fill time.** A hidden field real people leave empty, and responses sent sooner after opening than a limit (3 seconds by default) are kept as spam.
 - **Rate limit.** A limit on responses per hour (30 by default), set in Forms Settings.
 - **Proof of work.** An optional small computation the respondent's browser does before sending (18 bits by default), per form.
-- **Your own check.** A plug-in point (`guard::Check` and `guard::register`) for an extra check such as a captcha provider.
 - **Spam is held, not lost.** Responses marked as spam stay for 30 days (a setting), free the respondent's one-response claim, and get no notifications, no autoresponse and no record until they are marked "not spam".
 
 ### 🔐 Privacy, roles and languages
@@ -245,7 +244,6 @@ Nobody creates, edits or imports responses through the generic API, so every res
 | Mail (Comms) | Owner and recipient emails and the autoresponse are Communications | The Mail app, or the server's own mailer |
 | Webhooks and automations | Response events reach them through the outbox | Platform webhooks |
 | Respondent page | A public link or a signed-in internal link | A public URL |
-| Plug-in checks | `guard::Check` for captcha-like extra checks | A developer |
 
 ## 📊 How it compares
 
@@ -289,7 +287,7 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 | Open source | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
 | No per-response or per-seat fee | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
 
-¹ Honeypot, a minimum fill time, a rate limit and an optional proof of work are built in. There is no captcha yet, but a developer can plug one in.
+¹ Honeypot, a minimum fill time, a rate limit and an optional proof of work are built in. There is no captcha yet; the proof of work is the platform's own (`ferrum_kernel::guard`).
 ² What was typed is kept in the browser tab while it is open; it is not saved on the server, so it is lost when the tab is closed.
 ³ One accent colour, a logo and the page or one-question layout.
 ⁴ A blank form, a contact form, an event registration, a feedback survey and a quiz.

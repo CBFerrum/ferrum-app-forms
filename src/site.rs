@@ -400,7 +400,7 @@ async fn settings_int(tx: &mut Tx, sys: &Ctx, field: &str, default: i64) -> Resu
     Ok(sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(sql)).bind(sys.tenant).fetch_optional(&mut **tx).await?.flatten().unwrap_or(default))
 }
 
-/// What a public response passes before it is read: the proof of work the form asks for, the check it names, and at
+/// What a public response passes before it is read: the proof of work the form asks for (the platform's), and at
 /// most Forms Settings' responses per address and hour to this form (counted in `forms_rate` by an upsert, so
 /// concurrent sends from one address are all counted and none gets past the limit).
 async fn guard(k: &Kernel, sys: &Ctx, form: &FormView, key: &[u8], req: &SiteRequest, b: &Map<String, Value>, raw_token: &str) -> Result<()> {
@@ -408,16 +408,8 @@ async fn guard(k: &Kernel, sys: &Ctx, form: &FormView, key: &[u8], req: &SiteReq
     if form.flag("proof_of_work") {
         let bits = settings_int(&mut tx, sys, "proof_of_work_bits", 18).await?.clamp(8, 26) as u32;
         let work = b.get("work").and_then(Value::as_str).unwrap_or_default();
-        if !token::work_done(raw_token, work, bits) {
+        if !ferrum_kernel::guard::work_done(raw_token, work, bits) {
             return Err(Error::field("work", "your browser did not finish the check that keeps robots out: reload the form and send again"));
-        }
-    }
-    if let Some(name) = form.text("extra_check") {
-        let check =
-            crate::guard::find(name).ok_or_else(|| Error::Unavailable(format!("this form asks for the check {name}, which this server does not have")))?;
-        let p = crate::guard::Presented { tenant: sys.tenant, form: form.id, proof: b.get("check").and_then(Value::as_str), client_ip: &req.client_ip };
-        if !check.verify(k, &p).await? {
-            return Err(Error::field("check", "the check that keeps robots out failed: try again"));
         }
     }
     let limit = settings_int(&mut tx, sys, "responses_per_hour", 30).await?;

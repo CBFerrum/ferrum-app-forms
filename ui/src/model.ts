@@ -165,7 +165,7 @@ export interface Opened {
   hidden?: Record<string, string>;
   /** A signed prefill link's token: sent back so its hidden values are kept. */
   prefill_token?: string | null;
-  /** The work this form asks of the browser before it sends (src/token.rs `work_done`). */
+  /** The work this form asks of the browser before it sends (the platform's `guard::work_done`). */
   proof_of_work?: { bits: number } | null;
   /** The brand the form names (its stylesheet, logo, footer); none: the one its address gives. */
   brand?: PublicBrand | null;
