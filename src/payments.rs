@@ -251,7 +251,7 @@ async fn apply(k: &Kernel, sys: &Ctx, tx: &mut Tx, rid: Uuid, state: &str, payme
             crate::answers::zone(&sys.schema.timezone),
         )?;
         let title = format!("The payment of response {} was taken back by the provider", s(&resp, "number").unwrap_or_default());
-        notify_owner(sys, tx, &form, rid, &title, "It waits for the money again.").await?;
+        notify_owner(sys, tx, &form, "FormResponse", rid, &title, "It waits for the money again.").await?;
         return Ok(());
     }
     crate::response::follow_up(k, sys, tx, rid).await
