@@ -2822,8 +2822,9 @@ async fn a_payment_question_goes_through_payments(t: &T) {
     let limited = n.published(&n.owner, form("Limited", json!({"response_limit": 1}))).await;
     let lslug = limited["slug"].as_str().unwrap().to_string();
     let first = n.respond(None, &lslug, json!({"qty": 1})).await;
-    let (_, token) = n.open(None, &lslug).await;
-    assert!(n.send(None, &lslug, &token, json!({"qty": 1})).await.is_err(), "a Pending response holds the place");
+    // The form closes when its limit is reached (a Pending response counts), so nobody else gets the page.
+    let e = n.call(None, "GET", &format!("/f/{lslug}"), None).await.unwrap_err();
+    assert_eq!(e.code(), "conflict", "a Pending response holds the place: {e:?}");
     let held = n.response(&first).await;
     let held_pi: Uuid = held["payment_ref"].as_str().unwrap().parse().unwrap();
     n.k.run_action(&system, "PaymentIntent", held_pi, "void", json!({"reason": "test"})).await.expect("void");
