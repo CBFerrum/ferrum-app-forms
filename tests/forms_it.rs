@@ -2591,10 +2591,8 @@ async fn a_signature_question_goes_through_sign(t: &T) {
     assert_eq!((signer["email"].clone(), signer["delivery"].clone()), (json!("ana@example.test"), json!("Link")), "{signer}");
     n.drain().await;
     assert_eq!(n.notifications(&n.owner, rid).await, 0, "nothing follows a response until it is signed");
-    // The way back: Sign was told to send the respondent to the form's page (when the workspace has an https address for it).
-    if let Some(back) = asked["signers"][0]["return_url"].as_str() {
-        assert!(back.ends_with("?signed=1") && back.contains("/forms/f/"), "{back}");
-    }
+    // The way back: Sign was told to send the respondent to the form's page (the installation's https address).
+    assert_eq!(asked["signers"][0]["return_url"], json!(format!("https://forms.example.test/forms/f/notary/{slug}?signed=1")), "{signer}");
     // a_repeated_submit_gets_a_fresh_signing_link: the same session posted again is the same response, not a second
     // request, and the respondent is given a link to sign by again.
     let (_, token) = n.open(None, &slug).await;
