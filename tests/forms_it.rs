@@ -2831,7 +2831,8 @@ async fn a_payment_question_goes_through_payments(t: &T) {
     n.drain().await;
     run_jobs(&n.k).await;
     n.drain().await;
-    n.k.update(&n.admin, "Form", uid(&limited), obj(json!({"status": "Published"})), None).await.expect("reopened");
+    // The owner opens the form again (status is the actions' to set): the Expired response no longer counts.
+    n.action(&n.owner, "Form", uid(&limited), "publish", json!({})).await;
     let (_, token) = n.open(None, &lslug).await;
     assert!(n.send(None, &lslug, &token, json!({"qty": 1})).await.is_ok(), "an Expired response gives its place back");
 
