@@ -32,7 +32,8 @@ struct T {
 
 impl T {
     async fn call(&self, capability: &str, params: Value) -> Result<Value, Error> {
-        Ok(self.k.invoke(&self.caller, Invocation::new(capability, json!({"params": params}))).await?.result)
+        // An operation that changes something is called under a key (the gate's receipt); a fresh one each call.
+        Ok(self.k.invoke(&self.caller, Invocation::new(capability, json!({"params": params})).key(Uuid::now_v7().to_string())).await?.result)
     }
     async fn open(&self, slug: &str) -> Result<Value, Error> {
         self.call("forms.form.open", json!({"slug": slug})).await

@@ -281,7 +281,8 @@ async fn setup() -> T {
     ferrum_kernel::vault::open(&db, opener(&db_url), false).await.expect("the vault");
     let hooks = hooks();
     let mail = Arc::new(TestMailer::default());
-    let settings = KernelSettings { pdf_url: Some(fake_pdf_renderer().await), ..Default::default() };
+    // A public address: Payments' pages and the ways back from Sign and Payments are https addresses of the installation.
+    let settings = KernelSettings { pdf_url: Some(fake_pdf_renderer().await), public_url: Some("https://forms.example.test".into()), ..Default::default() };
     let k = Kernel::boot(db, catalog(), hooks, settings, Some(mail.clone())).await.expect("boot");
     k.set_file_store(Arc::new(MemStore::default()));
     ferrum_domain::maintenance(&k).await.expect("partitions");
@@ -2721,12 +2722,14 @@ async fn shop(t: &T) -> Shop {
     let inr = n.find_one("Currency", json!({"code": "INR"})).await;
     let company = uid(&n.insert(&a, "Company", json!({"company_name": "Shop Co", "abbr": "SC", "default_currency": inr["id"]})).await);
     let bank = n.find_one("Account", json!({"account_name": "Primary Bank", "company": company.to_string()})).await;
+    // A form names no customer: the account's customer for when none is named takes the money (Payments' Y1).
+    let walk_in = uid(&n.insert(&a, "Customer", json!({"customer_name": "Walk-in"})).await);
     let account = uid(&n
         .insert(
             &a,
             "PaymentAccount",
             json!({"account_name": "Bank transfer", "company": company.to_string(), "currency": inr["id"], "capture": "Automatic",
-                   "clearing_account": bank["id"], "instructions": "Pay to account 12345"}),
+                   "clearing_account": bank["id"], "instructions": "Pay to account 12345", "default_customer": walk_in.to_string()}),
         )
         .await);
     run_jobs(&n.k).await;

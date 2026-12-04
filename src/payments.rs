@@ -117,8 +117,11 @@ pub async fn start(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, resp: &D
             "source_entity": "FormResponse", "source_id": rid.to_string(), "purpose": PURPOSE,
             "expires_at": expires.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         });
-        // Back to the form's page when it is paid, where the workspace has a public address.
-        if let Ok(back) = crate::site::page_link(k, sys.tenant, &form.slug, "?paid=1").await {
+        // Back to the form's page when it is paid, where the workspace has an https address for it (Payments sends the payer
+        // nowhere else; without one the payer stays on the payment page).
+        if let Ok(back) = crate::site::page_link(k, sys.tenant, &form.slug, "?paid=1").await
+            && back.starts_with("https://")
+        {
             values["return_url"] = json!(back);
         }
         let made = call(k, sys, tx, CREATE, json!({"values": values}), Some(format!("form-pay:{rid}"))).await?;
