@@ -457,7 +457,16 @@ impl DocHook for FormHook {
         errors.extend(settings_errors(&view));
         errors.extend(crate::lang::check(&view));
         if view.status == "Published" && view.def.payment().is_some() {
-            errors.extend(crate::payments::unavailable(hc.ctx, &view).map(|why| FieldError::new("questions", why)));
+            match crate::payments::unavailable(hc.ctx, &view) {
+                Some(why) => errors.push(FieldError::new("questions", why)),
+                // Publishing, and every save of a published form, reads the account: a setup mistake is the owner's to see.
+                None => {
+                    let sys = crate::engine_of(hc.ctx);
+                    if let Some(why) = crate::payments::account_problem(hc.kernel, &sys, hc.tx, &view).await? {
+                        errors.push(FieldError::new("fpay_account", why));
+                    }
+                }
+            }
         }
         if view.status == "Published" && view.def.signature().is_some() {
             errors.extend(crate::signature::unavailable(hc.kernel, hc.ctx).map(|why| FieldError::new("questions", why)));

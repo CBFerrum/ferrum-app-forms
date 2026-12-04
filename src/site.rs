@@ -165,7 +165,18 @@ pub(crate) async fn definition_with(k: &Kernel, sys: &Ctx, req: &SiteRequest, sl
         .await?;
     }
     let payment = match form.def.payment() {
-        Some(_) => Some(json!({"currency": crate::payments::currency(k, sys, &mut tx, &form).await?})),
+        Some(_) => {
+            // An account that lost what a payment needs after the form was published: the page says so and the owner is told
+            // once, instead of each respondent being told to try again after answering.
+            if crate::payments::unavailable(sys, &form).is_none()
+                && let Some(why) = crate::payments::account_problem(k, sys, &mut tx, &form).await?
+            {
+                crate::payments::account_broken(sys, &mut tx, &form, &why).await?;
+                tx.commit().await?;
+                return Err(Error::Unavailable(crate::payments::CANNOT_PAY.into()));
+            }
+            Some(json!({"currency": crate::payments::currency(k, sys, &mut tx, &form).await?}))
+        }
         None => None,
     };
     let work = if form.flag("proof_of_work") { Some(json!({"bits": settings_int(&mut tx, sys, "proof_of_work_bits", 18).await?})) } else { None };

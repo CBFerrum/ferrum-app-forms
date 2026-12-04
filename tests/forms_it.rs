@@ -2851,21 +2851,38 @@ async fn a_payment_question_goes_through_payments(t: &T) {
     let (_, token) = n.open(None, &lslug).await;
     assert!(n.send(None, &lslug, &token, json!({"qty": 1})).await.is_ok(), "an Expired response gives its place back");
 
-    // a_refused_payment_writes_no_response: a disabled account refuses the payment, nothing is kept
-    let off = uid(
-        &n.insert(
-            &at_screen(&n.k, &n.admin).await,
-            "PaymentAccount",
-            json!({"account_name": "Off", "company": n.get("PaymentAccount", s.account).await["company"], "currency": n.get("PaymentAccount", s.account).await["currency"],
-                   "clearing_account": n.get("PaymentAccount", s.account).await["clearing_account"], "disabled": true}),
-        )
-        .await,
-    );
-    let broken = n.published(&n.owner, form("Broken", json!({"fpay_account": off.to_string()}))).await;
-    let before = n.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", uid(&broken)).await;
-    let (_, token) = n.open(None, broken["slug"].as_str().unwrap()).await;
-    let e = n.send(None, broken["slug"].as_str().unwrap(), &token, json!({"qty": 1})).await.unwrap_err();
-    assert_eq!(e.code(), "unavailable", "{e:?}");
-    assert!(e.to_string().contains("payments cannot be taken right now"), "{e}");
-    assert_eq!(n.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", uid(&broken)).await, before, "no response was kept");
+    // a_paid_forms_account_is_checked_when_published
+    // A paid form's account is checked when the form is published: one switched off, or one without a customer for payers
+    // nobody names (a form names none), is refused there, naming the account, never found by a respondent.
+    let at = at_screen(&n.k, &n.admin).await;
+    let base = n.get("PaymentAccount", s.account).await;
+    let acct = |name: &str, extra: Value| {
+        let mut v = json!({"account_name": name, "company": base["company"], "currency": base["currency"], "clearing_account": base["clearing_account"]});
+        v.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap());
+        v
+    };
+    let off = uid(&n.insert(&at, "PaymentAccount", acct("Off", json!({"disabled": true, "default_customer": base["default_customer"]}))).await);
+    let nameless = uid(&n.insert(&at, "PaymentAccount", acct("Nobody", json!({}))).await);
+    for (account, words) in [(off, "the payment account Off is switched off"), (nameless, "the payment account Nobody has no customer")] {
+        let draft = n.insert(&n.owner, "Form", form("Unpayable", json!({"fpay_account": account.to_string()}))).await;
+        let e = n.k.run_action(&n.owner, "Form", uid(&draft), "publish", json!({})).await.unwrap_err();
+        assert_eq!(fields(&e), ["fpay_account"], "a_paid_forms_account_is_checked_when_published: {e:?}");
+        assert!(format!("{e:?}").contains(words), "{e:?}");
+    }
+    // An account that loses it after the form was published: the page says the form cannot take payment, the owner is told
+    // once (in-app), and an answer sent from a page opened before is refused the same way, keeping nothing.
+    let spare = uid(&n.insert(&at, "PaymentAccount", acct("Spare", json!({"default_customer": base["default_customer"]}))).await);
+    let later = n.published(&n.owner, form("Later", json!({"fpay_account": spare.to_string()}))).await;
+    let later_slug = later["slug"].as_str().unwrap().to_string();
+    let (_, token) = n.open(None, &later_slug).await;
+    n.k.update(&at, "PaymentAccount", spare, obj(json!({"default_customer": null})), None).await.expect("the account's customer taken off");
+    for _ in 0..2 {
+        let e = n.call(None, "GET", &format!("/f/{later_slug}"), None).await.unwrap_err();
+        assert_eq!(e.code(), "unavailable", "{e:?}");
+        assert!(e.to_string().contains("this form cannot take payment right now"), "{e}");
+    }
+    let e = n.send(None, &later_slug, &token, json!({"qty": 1})).await.unwrap_err();
+    assert!(e.to_string().contains("this form cannot take payment right now"), "{e}");
+    assert_eq!(n.notifications(&n.owner, uid(&later)).await, 1, "the owner is told once");
+    assert_eq!(n.count("select count(*) from e_form_response where tenant_id = $1 and form = $2", uid(&later)).await, 0, "no response was kept");
 }

@@ -65,6 +65,48 @@ pub fn unavailable(ctx: &Ctx, form: &FormView) -> Option<String> {
     None
 }
 
+/// What the public page says when the form's payment account cannot take a payment from an unnamed payer.
+pub const CANNOT_PAY: &str = "this form cannot take payment right now";
+
+/// What is wrong with the form's payment account for a payer the form does not name, read through Payments' declared read:
+/// it cannot be read, it is switched off, or it has no customer for payers nobody names (a form names none, and Payments
+/// refuses such a payment). `None`: it can take the payment. The form takes its currency from the account, so there is no
+/// currency of the form's own to disagree with.
+pub async fn account_problem(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView) -> Result<Option<String>> {
+    let Some(account) = account_of(form) else { return Ok(None) };
+    let acct = match call(k, sys, tx, ACCOUNT, json!({"id": account.to_string()}), None).await {
+        Ok(a) => a,
+        Err(e) if e.is_retryable() => return Err(e),
+        Err(_) => return Ok(Some("the payment account chosen cannot be read: choose another".into())),
+    };
+    let name = s(&acct, "account_name").unwrap_or("chosen").to_string();
+    Ok(if acct.get("disabled").and_then(Value::as_bool).unwrap_or(false) {
+        Some(format!("the payment account {name} is switched off"))
+    } else if id(&acct, "default_customer").is_none() {
+        Some(format!("the payment account {name} has no customer for payers a form does not name: set its Customer When None Is Named"))
+    } else {
+        None
+    })
+}
+
+/// The page found the form's payment account unable to take a payment: its owner is told once (in-app), not each respondent.
+pub async fn account_broken(sys: &Ctx, tx: &mut Tx, form: &FormView, why: &str) -> Result<()> {
+    let claim = format!("pay-account:{}", account_of(form).map(|a| a.to_string()).unwrap_or_default());
+    let fresh = sqlx::query("insert into forms_claim (tenant_id, form_id, claim) values ($1, $2, $3) on conflict do nothing")
+        .bind(sys.tenant)
+        .bind(form.id)
+        .bind(&claim)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected()
+        == 1;
+    if fresh {
+        let title = format!("{} cannot take payment", form.title);
+        notify_owner(sys, tx, form, "Form", form.id, &title, why).await?;
+    }
+    Ok(())
+}
+
 /// Whether this submission reaches the form's payment question (a jump to an ending may leave it out).
 pub fn asked(form: &FormView, sub: &Submission) -> bool {
     form.def.questions.iter().zip(&sub.visible).any(|(q, shown)| q.kind == Kind::Payment && *shown)
@@ -95,6 +137,10 @@ pub fn amount(form: &FormView, sub: &Submission) -> Result<Option<Decimal>> {
 pub async fn start(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, resp: &Doc, due: Decimal) -> Result<Option<Started>> {
     let rid = id(resp, "id").ok_or_else(|| Error::internal("response without id"))?;
     let account = account_of(form).ok_or_else(|| Error::internal("a payment without its account"))?;
+    // The page checked the account when it was opened (and told the owner); one that broke since is refused the same way.
+    if account_problem(k, sys, tx, form).await?.is_some() {
+        return Err(Error::Unavailable(CANNOT_PAY.into()));
+    }
     let outcome = async {
         let acct = call(k, sys, tx, ACCOUNT, json!({"id": account.to_string()}), None).await?;
         let currency = match id(&acct, "currency") {
@@ -285,7 +331,7 @@ pub async fn recheck(k: &Kernel, sys: &Ctx) -> Result<u64> {
 }
 
 /// A notice to the form's owner about a response.
-async fn notify_owner(sys: &Ctx, tx: &mut Tx, form: &FormView, rid: Uuid, title: &str, body: &str) -> Result<()> {
+async fn notify_owner(sys: &Ctx, tx: &mut Tx, form: &FormView, entity: &str, record: Uuid, title: &str, body: &str) -> Result<()> {
     let Some(owner) = form.owner.as_deref() else { return Ok(()) };
     let user: Option<Uuid> = sqlx::query_scalar("select id from app_user where tenant_id = $1 and lower(email::text) = lower($2) and is_active")
         .bind(sys.tenant)
@@ -294,7 +340,7 @@ async fn notify_owner(sys: &Ctx, tx: &mut Tx, form: &FormView, rid: Uuid, title:
         .await?;
     let Some(user) = user else { return Ok(()) };
     let title: String = title.chars().take(200).collect();
-    notify::send(tx, sys.tenant, user, &title, Some(body), Some("FormResponse"), Some(rid)).await?;
+    notify::send(tx, sys.tenant, user, &title, Some(body), Some(entity), Some(record)).await?;
     Ok(())
 }
 
@@ -302,7 +348,7 @@ async fn notify_owner(sys: &Ctx, tx: &mut Tx, form: &FormView, rid: Uuid, title:
 pub async fn tell_owner(sys: &Ctx, tx: &mut Tx, form: &FormView, resp: &Doc) -> Result<()> {
     let Some(rid) = id(resp, "id") else { return Ok(()) };
     let title = format!("Response {} to {} was not paid", s(resp, "number").unwrap_or_default(), form.title);
-    notify_owner(sys, tx, form, rid, &title, "Nothing was made from it.").await
+    notify_owner(sys, tx, form, "FormResponse", rid, &title, "Nothing was made from it.").await
 }
 
 #[cfg(test)]
