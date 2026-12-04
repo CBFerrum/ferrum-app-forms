@@ -2760,6 +2760,14 @@ async fn a_payment_question_goes_through_payments(t: &T) {
         (750.into(), json!("FormResponse"), json!(rid.to_string()), json!("form"))
     );
     assert_eq!(n.count(intents, rid).await, 1, "one payment");
+    // a_repeated_submit_gets_the_same_payment_page: the same session posted again is the same response and the same
+    // payment, and the respondent is handed its page again (a lost answer strands no one).
+    let (_, again) = n.open(None, &slug).await;
+    let (_, once) = n.send(None, &slug, &again, json!({"qty": 2})).await.unwrap();
+    let (_, twice) = n.send(None, &slug, &again, json!({"qty": 2})).await.unwrap();
+    assert_eq!(twice["number"], once["number"], "{twice}");
+    assert!(once["pay_url"].as_str().is_some_and(|u| !u.is_empty()) && twice["pay_url"] == once["pay_url"], "a repeat gets the payment page again: {twice}");
+    assert_eq!(n.count(intents, uid(&n.response(&once).await)).await, 1, "one payment for the repeat");
 
     // follow_up_waits_for_payment
     n.drain().await;
