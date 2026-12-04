@@ -153,9 +153,26 @@
         effect: query
         audience: anyone
         rate: [{per: address, max: 120, seconds: 3600}]
-        returns: {type: object, properties: {title: {type: string}, description: {type: [string, "null"]}, questions: {type: array, items: {type: object}},
-                  language: {type: string}, languages: {type: array, items: {type: string}}, session: {type: string},
-                  proof_of_work: {type: [object, "null"]}}}
+        # A question lists every key the public page's definition gives one (`Question::public`, `lang::question`): a
+        # caller outside sees only what is listed. `default` is text (JSON text when it is not a string).
+        returns: {type: object, properties: {title: {type: string}, description: {type: [string, "null"]},
+                  questions: {type: array, items: {type: object, properties: {
+                    key: {type: string}, type: {type: string}, label: {type: string}, required: {type: [boolean, "null"]},
+                    help_text: {type: [string, "null"]}, options: {type: [array, "null"], items: {type: string}},
+                    columns: {type: [array, "null"], items: {type: string}}, rows: {type: [array, "null"], items: {type: string}},
+                    option_labels: {type: [array, "null"], items: {type: string}}, column_labels: {type: [array, "null"], items: {type: string}},
+                    row_labels: {type: [array, "null"], items: {type: string}}, allow_other: {type: [boolean, "null"]},
+                    scale: {type: [integer, "null"]}, min_length: {type: [integer, "null"]}, max_length: {type: [integer, "null"]},
+                    pattern: {type: [string, "null"]}, pattern_message: {type: [string, "null"]},
+                    accept: {type: [array, "null"], items: {type: string}}, max_file_mb: {type: [integer, "null"]}, max_files: {type: [integer, "null"]},
+                    min: {type: [string, "null"]}, max: {type: [string, "null"]},
+                    formula: {type: [string, "null"]}, decimals: {type: [integer, "null"]}, show_to_respondent: {type: [boolean, "null"]},
+                    jump_rules: {type: [array, "null"], items: {type: object, properties: {if: {type: string}, to: {type: string}}}},
+                    redirect_url: {type: [string, "null"]}, amount: {type: [string, "null"]}, amount_question: {type: [string, "null"]},
+                    option_values: {type: [array, "null"], items: {type: string}}, default: {type: [string, "null"]},
+                    visible_if: {type: [string, "null"]}, allow_prefill: {type: [boolean, "null"]}}}},
+                  language: {type: [string, "null"]}, languages: {type: array, items: {type: string}}, session: {type: string},
+                  proof_of_work: {type: [object, "null"], properties: {bits: {type: integer}}}}}
         completion: "Nothing changes; the form as its link shows it, with a session to send answers under. A draft, closed or internal form is not found"
     - name: publish
       label: Publish

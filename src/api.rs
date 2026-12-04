@@ -44,8 +44,15 @@ pub async fn open(hc: &mut HookCtx<'_>, params: &Value) -> Result<Value> {
     let req = request(hc.ctx.tenant, "GET", format!("/f/{slug}"), query, Vec::new());
     let def = site::definition_with(hc.kernel, &sys, &req, slug, false).await?;
     let form = &def["form"];
+    // The operation declares `default` as text: a number, a list or a check is given as its JSON text.
+    let mut questions = form["questions"].clone();
+    for q in questions.as_array_mut().into_iter().flatten() {
+        if let Some(d) = q.get_mut("default").filter(|d| !d.is_string() && !d.is_null()) {
+            *d = json!(d.to_string());
+        }
+    }
     Ok(json!({
-        "title": form["title"], "description": form["description"], "questions": form["questions"],
+        "title": form["title"], "description": form["description"], "questions": questions,
         "language": form["language"], "languages": form["languages"],
         "session": def["token"], "proof_of_work": def["proof_of_work"],
     }))
