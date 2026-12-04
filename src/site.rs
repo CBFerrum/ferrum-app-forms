@@ -77,6 +77,11 @@ async fn by_slug(k: &Kernel, sys: &Ctx, tx: &mut Tx, slug: &str, signed_in: bool
 
 /// `GET /f/{slug}`: the form to fill, a session token, prefilled answers.
 async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<Value> {
+    definition_with(k, sys, req, slug, true).await
+}
+
+/// The page's definition; `count` says whether this opening is a view (the operation that opens a form is not one).
+pub(crate) async fn definition_with(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str, count: bool) -> Result<Value> {
     let form = {
         let mut tx = k.db.tenant_tx(sys.tenant).await?;
         let form = by_slug(k, sys, &mut tx, slug, req.user.is_some()).await?;
@@ -105,7 +110,7 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
         _ => None,
     };
     if let Some(limit) = form.response_limit {
-        let n: i64 = sqlx::query_scalar("select count(*) from e_form_response where tenant_id = $1 and form = $2 and status <> 'Spam'")
+        let n: i64 = sqlx::query_scalar("select count(*) from e_form_response where tenant_id = $1 and form = $2 and status <> 'Spam' and coalesce(payment_status, '') not in ('Failed', 'Expired')")
             .bind(sys.tenant)
             .bind(form.id)
             .fetch_one(&mut *tx)
@@ -148,15 +153,32 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
         hidden.extend(crate::form::hidden_values(&hidden_keys, &p.hidden));
     }
     let session = Session { issued: now.timestamp(), nonce: token::nonce() };
-    sqlx::query(
-        "insert into forms_view (tenant_id, form_id, day, views) values ($1, $2, $3, 1) \
-         on conflict (tenant_id, form_id, day) do update set views = forms_view.views + 1",
-    )
-    .bind(sys.tenant)
-    .bind(form.id)
-    .bind(sys.today())
-    .execute(&mut *tx)
-    .await?;
+    if count {
+        sqlx::query(
+            "insert into forms_view (tenant_id, form_id, day, views) values ($1, $2, $3, 1) \
+             on conflict (tenant_id, form_id, day) do update set views = forms_view.views + 1",
+        )
+        .bind(sys.tenant)
+        .bind(form.id)
+        .bind(sys.today())
+        .execute(&mut *tx)
+        .await?;
+    }
+    let payment = match form.def.payment() {
+        Some(_) => {
+            // An account that lost what a payment needs after the form was published: the page says so and the owner is told
+            // once, instead of each respondent being told to try again after answering.
+            if crate::payments::unavailable(sys, &form).is_none()
+                && let Some(why) = crate::payments::account_problem(k, sys, &mut tx, &form).await?
+            {
+                crate::payments::account_broken(sys, &mut tx, &form, &why).await?;
+                tx.commit().await?;
+                return Err(Error::Unavailable(crate::payments::CANNOT_PAY.into()));
+            }
+            Some(json!({"currency": crate::payments::currency(k, sys, &mut tx, &form).await?}))
+        }
+        None => None,
+    };
     let work = if form.flag("proof_of_work") { Some(json!({"bits": settings_int(&mut tx, sys, "proof_of_work_bits", 18).await?})) } else { None };
     // The brand the form names (S4's Brand); without one the page wears the one its address gives.
     let brand = match form.text("brand").and_then(|b| b.parse::<Uuid>().ok()) {
@@ -179,14 +201,21 @@ async fn definition(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Res
     let invitation = invited.as_ref().map(|i| json!({"state": if i.answered { "answered" } else { "open" }}));
     let draft =
         resumed.as_ref().map(|d| json!({"token": query(req, "resume"), "answers": d.get("answers"), "page": d.get("page"), "revision": d.get("revision")}));
-    Ok(
-        json!({"form": form.public_in(lang.as_deref()), "token": token::session_token(sessions.bytes(), sessions.version(), form.id, session), "prefill": prefill, "hidden": hidden,
-              "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand, "draft": draft, "invitation": invitation}),
-    )
+    let mut public = form.public_in(lang.as_deref());
+    if let Some(p) = payment {
+        public["payment"] = p;
+    }
+    Ok(json!({"form": public, "token": token::session_token(sessions.bytes(), sessions.version(), form.id, session), "prefill": prefill, "hidden": hidden,
+              "prefill_token": signed.as_ref().and(query(req, "prefill")), "proof_of_work": work, "brand": brand, "draft": draft, "invitation": invitation}))
 }
 
 /// `POST /f/{slug}/responses` `{token, answers, honeypot?}`.
 async fn submit(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<(u16, Value)> {
+    submit_with(k, sys, req, slug).await
+}
+
+/// The page's send, for the operation that sends answers too (`api.rs`).
+pub(crate) async fn submit_with(k: &Kernel, sys: &Ctx, req: &SiteRequest, slug: &str) -> Result<(u16, Value)> {
     let form = {
         let mut tx = k.db.tenant_tx(sys.tenant).await?;
         let form = by_slug(k, sys, &mut tx, slug, req.user.is_some()).await?;
@@ -400,7 +429,7 @@ async fn settings_int(tx: &mut Tx, sys: &Ctx, field: &str, default: i64) -> Resu
     Ok(sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(sql)).bind(sys.tenant).fetch_optional(&mut **tx).await?.flatten().unwrap_or(default))
 }
 
-/// What a public response passes before it is read: the proof of work the form asks for, the check it names, and at
+/// What a public response passes before it is read: the proof of work the form asks for (the platform's), and at
 /// most Forms Settings' responses per address and hour to this form (counted in `forms_rate` by an upsert, so
 /// concurrent sends from one address are all counted and none gets past the limit).
 async fn guard(k: &Kernel, sys: &Ctx, form: &FormView, key: &[u8], req: &SiteRequest, b: &Map<String, Value>, raw_token: &str) -> Result<()> {
@@ -408,16 +437,8 @@ async fn guard(k: &Kernel, sys: &Ctx, form: &FormView, key: &[u8], req: &SiteReq
     if form.flag("proof_of_work") {
         let bits = settings_int(&mut tx, sys, "proof_of_work_bits", 18).await?.clamp(8, 26) as u32;
         let work = b.get("work").and_then(Value::as_str).unwrap_or_default();
-        if !token::work_done(raw_token, work, bits) {
+        if !ferrum_kernel::guard::work_done(raw_token, work, bits) {
             return Err(Error::field("work", "your browser did not finish the check that keeps robots out: reload the form and send again"));
-        }
-    }
-    if let Some(name) = form.text("extra_check") {
-        let check =
-            crate::guard::find(name).ok_or_else(|| Error::Unavailable(format!("this form asks for the check {name}, which this server does not have")))?;
-        let p = crate::guard::Presented { tenant: sys.tenant, form: form.id, proof: b.get("check").and_then(Value::as_str), client_ip: &req.client_ip };
-        if !check.verify(k, &p).await? {
-            return Err(Error::field("check", "the check that keeps robots out failed: try again"));
         }
     }
     let limit = settings_int(&mut tx, sys, "responses_per_hour", 30).await?;

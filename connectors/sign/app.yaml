@@ -10,6 +10,6 @@ homepage: https://github.com/CBFerrum/ferrum-app-forms
 support: https://github.com/CBFerrum/ferrum-app-forms/issues
 runtime: native
 platform: ">=0.4.0, <0.5"
-requires: {forms: ">=0.10", sign: ">=0.6"}
+requires: {forms: ">=0.11", sign: ">=0.7"}
 packages: [forms_sign]
 uninstall: ask

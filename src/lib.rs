@@ -13,17 +13,18 @@
 
 mod analytics;
 mod answers;
+mod api;
 mod draft;
 mod files;
 mod filter;
 mod form;
-pub mod guard;
 mod invitation;
 mod keys;
 mod lang;
 mod logic;
 mod mapping;
 mod model;
+mod payments;
 mod pipe;
 mod reports;
 mod response;
@@ -80,6 +81,10 @@ pub const MANIFEST: &str = include_str!("../app.yaml");
 /// crate's (`signature.rs`). It ships with Forms.
 pub const CONNECTOR_MANIFEST: &str = include_str!("../connectors/sign/app.yaml");
 
+/// The manifest of the connector app with Payments (`connectors/payments/app.yaml`): its package is `forms_payments`, its
+/// code this crate's (`payments.rs`). It ships with Forms.
+pub const PAYMENTS_CONNECTOR_MANIFEST: &str = include_str!("../connectors/payments/app.yaml");
+
 /// This app's metadata packages, embedded at build time.
 pub fn packages() -> std::result::Result<Vec<ferrum_meta::Package>, ferrum_meta::MetaError> {
     ferrum_meta::catalog::load_embedded(EMBEDDED)
@@ -119,6 +124,7 @@ mod tests {
         let mut all = ferrum_domain::packages().expect("platform packages");
         all.extend(ferrum_app_erp::packages().expect("ERP's packages"));
         all.extend(ferrum_app_sign::packages().expect("Sign's packages"));
+        all.extend(ferrum_app_payments::packages().expect("Payments' packages"));
         all.extend(super::packages().expect("app packages"));
         let catalog = ferrum_meta::Catalog::from_packages(all).unwrap_or_else(|e| panic!("{e}"));
         let schema = ferrum_meta::effective::build(&catalog, &["forms".to_string()], &[], 1).unwrap_or_else(|e| panic!("{e}"));
@@ -130,14 +136,64 @@ mod tests {
         let uses: Vec<&str> = catalog.package(super::signature::PACKAGE).unwrap().manifest.uses.iter().map(|u| u.capability.as_str()).collect();
         assert_eq!(uses, ["sign.sign_request.create", "sign.sign_request.signing_link", "sign.sign_request.void"]);
         assert!(super::CONNECTOR_MANIFEST.contains("packages: [forms_sign]"));
+        // The connector with Payments: its uses are of Payments' operations, at the versions it was built for.
+        let installed = ["forms", "forms_payments", "payments"].map(String::from);
+        let with_payments = ferrum_meta::effective::build(&catalog, &installed, &[], 1).unwrap_or_else(|e| panic!("{e}"));
+        assert!(with_payments.warnings.is_empty(), "{:?}", with_payments.warnings);
+        let uses: Vec<(&str, &str)> =
+            catalog.package(super::payments::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
+        assert_eq!(
+            uses,
+            [
+                ("payments.payment_intent.create", "^0.1"),
+                ("payments.payment_intent.read", "^0.1"),
+                ("payments.payment_intent.void", "^0.1"),
+                ("payments.payment_account.read", "^0.1")
+            ]
+        );
+        assert!(super::PAYMENTS_CONNECTOR_MANIFEST.contains("packages: [forms_payments]"));
+        assert!(ferrum_apps::AppManifest::parse(super::PAYMENTS_CONNECTOR_MANIFEST).is_ok(), "connectors/payments/app.yaml");
         let form = schema.entity("Form").expect("Form");
         assert_eq!(
             form.def.actions.len(),
-            9,
-            "the form's actions: publish, close, duplicate, record_response, allow_embedding, prefill_link, send_survey, results, export"
+            10,
+            "the form's actions: publish, close, duplicate, record_response, allow_embedding, prefill_link, send_survey, results, export, open"
         );
         assert!(schema.entity("FormResponse").is_some_and(|e| e.def.owner_fields == ["form_owner"]));
+        // The operations of a custom front end: open and send answers, for anyone, through the visitor role (the platform's
+        // rules for callers outside the workspace run when the package loads).
+        let contract = |entity: &str, name: &str| {
+            let a = schema.entity(entity).and_then(|e| e.def.actions.iter().find(|a| a.name == name)).unwrap_or_else(|| panic!("{entity}.{name}"));
+            (a.collection, a.contract.as_ref().map(|c| c.audience))
+        };
+        assert_eq!(contract("Form", "open"), (true, Some(ferrum_meta::api::Audience::Anyone)));
+        assert_eq!(contract("FormResponse", "submit_answers"), (true, Some(ferrum_meta::api::Audience::Anyone)));
+        assert!(catalog.package("forms").unwrap().manifest.roles.iter().any(|r| r.name == "Forms Visitor" && r.visitor));
         assert!(super::MANIFEST.contains("packages: [forms]"));
+    }
+
+    #[test]
+    fn every_seed_template_parses() {
+        for pkg in super::packages().expect("app packages") {
+            for seed in pkg.manifest.seed.iter().filter(|s| s.entity == "FormTemplate") {
+                for record in &seed.records {
+                    let name = record.get("template_name").and_then(serde_json::Value::as_str).unwrap_or("?");
+                    let rows: Vec<_> = record["questions"].as_array().expect("questions").iter().map(|q| q.as_object().expect("a question").clone()).collect();
+                    let quiz = record.get("kind").and_then(serde_json::Value::as_str) == Some("Quiz");
+                    let (def, errors) = crate::model::Definition::parse(&rows, chrono_tz::UTC, quiz);
+                    assert!(errors.is_empty(), "{name}: {errors:?}");
+                    let metric = record.get("survey_metric").and_then(serde_json::Value::as_str).unwrap_or("None");
+                    if metric != "None" {
+                        let key = record.get("metric_question").and_then(serde_json::Value::as_str).unwrap_or_default();
+                        let kind = def.question(key).map(|q| q.kind);
+                        assert!(
+                            matches!(kind, Some(crate::model::Kind::Rating | crate::model::Kind::Nps)),
+                            "{name}: the metric question {key} is a rating or nps question"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

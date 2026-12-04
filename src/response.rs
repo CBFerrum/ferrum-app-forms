@@ -86,6 +86,8 @@ struct Prepared {
     groups: Vec<(String, String)>,
     /// The document a signature question has Sign ask the respondent to sign (made before the transaction).
     signature: Option<crate::signature::Document>,
+    /// What a payment question asks the respondent to pay (worked out on the server).
+    payment: Option<Decimal>,
 }
 
 enum Written {
@@ -188,6 +190,7 @@ fn prepare(form: &FormView, inc: &Incoming<'_>, sub: Submission, now: DateTime<U
         invite: inc.invitation.filter(|_| !spam).cloned(),
         groups: groups_of(form, inc),
         signature: None,
+        payment: None,
     })
 }
 
@@ -231,7 +234,7 @@ async fn by_session(tx: &mut Tx, tenant: Uuid, form: Uuid, session: &str) -> Res
 }
 
 async fn counted(tx: &mut Tx, tenant: Uuid, form: Uuid) -> Result<i64> {
-    Ok(sqlx::query_scalar("select count(*) from e_form_response where tenant_id = $1 and form = $2 and status <> 'Spam'")
+    Ok(sqlx::query_scalar("select count(*) from e_form_response where tenant_id = $1 and form = $2 and status <> 'Spam' and coalesce(payment_status, '') not in ('Failed', 'Expired')")
         .bind(tenant)
         .bind(form)
         .fetch_one(&mut **tx)
@@ -390,6 +393,22 @@ async fn write(k: &Kernel, sys: &Ctx, tx: &mut Tx, form: &FormView, p: &Prepared
         saved.insert("signature_ref".into(), json!(started.request.to_string()));
         saved.insert("sign_url".into(), json!(started.url));
     }
+    // A payment question: Payments is asked in this transaction, so the response and its payment stand or fall together.
+    if let Some(due) = p.payment {
+        match crate::payments::start(k, sys, tx, form, &saved, due).await? {
+            Some(started) => {
+                saved.insert("payment_ref".into(), json!(started.payment.to_string()));
+                saved.insert("pay_url".into(), json!(started.url));
+            }
+            // It rounds to nothing in the account's currency: nothing is asked, nothing waits.
+            None => {
+                let mut v = Doc::new();
+                v.insert("payment_status".into(), Value::Null);
+                k.set_values_tx(sys, tx, "FormResponse", rid, v).await?;
+                saved.remove("payment_status");
+            }
+        }
+    }
     if !files.is_empty() {
         let ids: Vec<Uuid> = files.iter().map(|f| f.2).collect();
         sqlx::query(
@@ -446,7 +465,8 @@ pub async fn submit(k: &Kernel, sys: &Ctx, form: &FormView, inc: Incoming<'_>) -
         if let Some(sess) = inc.session
             && let Some(existing) = by_session(&mut tx, tenant, form.id, &sess.id()).await?
         {
-            let doc = k.get_tx(sys, &mut tx, "FormResponse", existing, false).await?;
+            let mut doc = k.get_tx(sys, &mut tx, "FormResponse", existing, false).await?;
+            relink(k, sys, &mut tx, &mut doc).await?;
             tx.commit().await?;
             return Ok((Some(doc), true));
         }
@@ -456,8 +476,13 @@ pub async fn submit(k: &Kernel, sys: &Ctx, form: &FormView, inc: Incoming<'_>) -
     let session = inc.session;
     let sub = evaluate(&form.def, inc.answers, &answers::Env::new(zone(&sys.schema.timezone))).map_err(Error::Validation)?;
     let signs = inc.source != Source::Manual && crate::signature::asked(form, &sub);
+    let owes = if inc.source != Source::Manual { crate::payments::amount(form, &sub)? } else { None };
     let mut p = prepare(form, &inc, sub, now, zone(&sys.schema.timezone))?;
     precheck(k, tenant, form, &p).await?;
+    if let Some(due) = owes.filter(|_| !p.spam) {
+        p.doc.insert("payment_status".into(), json!("Pending"));
+        p.payment = Some(due);
+    }
     if signs && !p.spam {
         p.doc.insert("signature_status".into(), json!("Pending"));
         p.signature = Some(crate::signature::render(k, sys, form, &p.doc).await?);
@@ -475,6 +500,15 @@ pub async fn submit(k: &Kernel, sys: &Ctx, form: &FormView, inc: Incoming<'_>) -
         Ok(Written::Replay(doc)) => {
             discard_files(k, sys, &files).await;
             crate::signature::discard(k, sys, &p.signature).await;
+            let doc = match doc {
+                Some(mut d) => {
+                    let mut tx = k.db.tenant_tx(tenant).await?;
+                    relink(k, sys, &mut tx, &mut d).await?;
+                    tx.commit().await?;
+                    Some(d)
+                }
+                None => None,
+            };
             Ok((doc, true))
         }
         Ok(Written::DroppedSpam) => Ok((None, false)),
@@ -487,7 +521,8 @@ pub async fn submit(k: &Kernel, sys: &Ctx, form: &FormView, inc: Incoming<'_>) -
             {
                 let mut tx = k.db.tenant_tx(tenant).await?;
                 if let Some(existing) = by_session(&mut tx, tenant, form.id, &sess.id()).await? {
-                    let doc = k.get_tx(sys, &mut tx, "FormResponse", existing, false).await?;
+                    let mut doc = k.get_tx(sys, &mut tx, "FormResponse", existing, false).await?;
+                    relink(k, sys, &mut tx, &mut doc).await?;
                     tx.commit().await?;
                     return Ok((Some(doc), true));
                 }
@@ -495,6 +530,24 @@ pub async fn submit(k: &Kernel, sys: &Ctx, form: &FormView, inc: Incoming<'_>) -
             Err(e)
         }
     }
+}
+
+/// A repeated submit of a response still waiting for its money gets the same payment page again, or for its signature a
+/// fresh signing link, so a lost answer strands
+/// no one: it is put on the response as `pay_url`, and only there (never stored).
+async fn relink(k: &Kernel, sys: &Ctx, tx: &mut Tx, doc: &mut Doc) -> Result<()> {
+    if let Some(url) = crate::payments::link_again(k, sys, tx, doc).await? {
+        doc.insert("pay_url".into(), json!(url));
+    }
+    // Waiting for its signature: a fresh link to Sign's page, the form's own page being the way back.
+    if s(doc, "signature_status") == Some("Pending") {
+        let form_id = id(doc, "form").ok_or_else(|| Error::internal("response without form"))?;
+        let form = FormView::from_doc(k.get_tx(sys, tx, "Form", form_id, false).await?, zone(&sys.schema.timezone))?;
+        if let Some(url) = crate::signature::link_again(k, sys, tx, &form, doc).await? {
+            doc.insert("sign_url".into(), json!(url));
+        }
+    }
+    Ok(())
 }
 
 /// A response entered by hand (the form's `record_response` action) inside the action's
@@ -617,6 +670,10 @@ pub fn receipt_in(form: &FormView, resp: Option<&Doc>, replayed: bool, results: 
         if let Some(url) = s(r, "sign_url") {
             out["sign_url"] = json!(url);
         }
+        // A response waiting for its money: Payments' own page.
+        if let Some(url) = s(r, "pay_url") {
+            out["pay_url"] = json!(url);
+        }
         if form.quiz
             && let Some(rid) = id(r, "id")
         {
@@ -635,6 +692,9 @@ pub struct FormsSink;
 #[async_trait]
 impl EventSink for FormsSink {
     async fn on_event(&self, k: &Kernel, ev: &Event) -> Result<()> {
+        if ev.topic.starts_with("payments.intent_") {
+            return crate::payments::settle(k, ev).await;
+        }
         if crate::signature::is_ending(&ev.topic) {
             return crate::signature::settle(k, ev).await;
         }
@@ -663,24 +723,34 @@ impl EventSink for FormsSink {
 /// The follow-up of a response, idempotent: the record (once), then notifications and the
 /// autoresponse (once, claimed by `notified_at` in the same transaction). Spam gets none.
 pub async fn follow_up(k: &Kernel, sys: &Ctx, tx: &mut Tx, rid: Uuid) -> Result<()> {
-    let row: Option<(String, Option<DateTime<Utc>>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "select status, notified_at, record_id, record_error, signature_status from e_form_response where tenant_id = $1 and id = $2 for update",
+    let row: Option<(String, Option<DateTime<Utc>>, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "select status, notified_at, record_id, record_error, signature_status, payment_status from e_form_response where tenant_id = $1 and id = $2 for update",
     )
     .bind(sys.tenant)
     .bind(rid)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((status, notified, record, record_error, signature)) = row else { return Ok(()) };
+    let Some((status, notified, record, record_error, signature, payment)) = row else { return Ok(()) };
     if status == "Spam" {
         return Ok(());
     }
     // A signature question: nothing follows until it is given (the sink of Sign's events follows up again when it ends).
-    if signature.as_deref() == Some("Pending") {
+    if signature.as_deref() == Some("Pending") || payment.as_deref() == Some("Pending") {
         return Ok(());
     }
     let resp = k.get_tx(sys, tx, "FormResponse", rid, false).await?;
     let form_id = id(&resp, "form").ok_or_else(|| Error::internal("response without form"))?;
     let form = FormView::from_doc(k.get_tx(sys, tx, "Form", form_id, false).await?, zone(&sys.schema.timezone))?;
+    // Ended without the money: the owner is told once, and no record is made.
+    if matches!(payment.as_deref(), Some("Failed" | "Expired")) {
+        if notified.is_none() {
+            let mut v = Doc::new();
+            v.insert("notified_at".into(), json!(instant_value(Utc::now())));
+            k.set_values_tx(sys, tx, "FormResponse", rid, v).await?;
+            crate::payments::tell_owner(sys, tx, &form, &resp).await?;
+        }
+        return Ok(());
+    }
     // Ended without the signature: the owner is told once, and no record is made.
     if matches!(signature.as_deref(), Some("Declined" | "Expired")) {
         if notified.is_none() {
@@ -987,7 +1057,16 @@ impl DocHook for ResponseHook {
 
     async fn before_delete(&self, hc: &mut HookCtx<'_>, doc: &Doc) -> Result<()> {
         crate::signature::withdraw(hc.kernel, hc.ctx, hc.tx, doc).await?;
+        crate::payments::withdraw(hc.kernel, hc.ctx, hc.tx, doc).await?;
         release_claims(hc.tx, hc.ctx.tenant, doc).await
+    }
+
+    /// A collection action has no record: the operation that sends answers to a form by its slug (`api.rs`).
+    async fn collection(&self, hc: &mut HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        Ok(match name {
+            "submit_answers" => Some(crate::api::submit_answers(hc, params).await?),
+            _ => None,
+        })
     }
 
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
@@ -1004,6 +1083,7 @@ impl DocHook for ResponseHook {
             "mark_spam" => {
                 set_status(hc, rid, "Spam").await?;
                 crate::signature::withdraw(hc.kernel, hc.ctx, hc.tx, doc).await?;
+                crate::payments::withdraw(hc.kernel, hc.ctx, hc.tx, doc).await?;
                 release_claims(hc.tx, hc.ctx.tenant, doc).await?;
                 Ok(Some(json!({"status": "Spam"})))
             }

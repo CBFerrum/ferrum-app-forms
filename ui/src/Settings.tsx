@@ -4,8 +4,9 @@
 
 import { Plus, Trash2, Upload, X } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
-import { api, errorMessage, fromZonedInput, shownTimeZone, t as tr, isolate, toZonedInput } from "@ferrum/client";
-import { Field, toast } from "@ferrum/kit";
+import { useQuery } from "@tanstack/react-query";
+import { api, docPath, errorMessage, fromZonedInput, shownTimeZone, t as tr, isolate, toZonedInput } from "@ferrum/client";
+import { Field, Spinner, toast } from "@ferrum/kit";
 import { useEntityMeta, useMetaIndex } from "@ferrum/records";
 import { alwaysShown, fits, lines, type QRow } from "./rows";
 import type { Fields, MapRow } from "./formdoc";
@@ -147,6 +148,36 @@ export interface SettingsProps {
   errors: Record<string, string>;
 }
 
+/** Where a payment question is paid: Payments' account, and how long its page stays open. Shown only where Payments answers. */
+function PaymentSettings({ id, f, set, errors }: { id: string; f: Fields; set: (p: Partial<Fields>) => void; errors: Record<string, string | undefined> }) {
+  const accounts = useQuery({
+    queryKey: ["payment-accounts"],
+    queryFn: ({ signal }) => api.get<{ rows?: { id: string; account_name?: string | null }[] }>(docPath("PaymentAccount"), undefined, signal),
+    retry: false,
+    staleTime: 60_000,
+  });
+  if (accounts.isPending) return <Spinner />;
+  if (accounts.isError) return null;
+  const list = accounts.data?.rows ?? [];
+  return (
+    <Section title={tr("Payment")} hint={tr("A payment question is paid through one of Payments' accounts, in its currency.")}>
+      <Field label={tr("Payment account")} htmlFor={`${id}-account`} error={errors.fpay_account}>
+        <select id={`${id}-account`} className="select" value={f.fpay_account} onChange={(e) => set({ fpay_account: e.target.value })}>
+          <option value="">{tr("Choose an account")}</option>
+          {list.map((a) => (
+            <option key={a.id} value={a.id}>
+              {isolate(a.account_name || a.id)}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label={tr("Payment page stays open (minutes)")} htmlFor={`${id}-minutes`} error={errors.payment_minutes}>
+        <input id={`${id}-minutes`} className="input num" type="number" min={5} max={10080} inputMode="numeric" value={f.payment_minutes ?? ""} onChange={(e) => set({ payment_minutes: e.target.value === "" ? null : Number(e.target.value) })} />
+      </Field>
+    </Section>
+  );
+}
+
 export function Settings({ fields: f, set, rows, formId, errors }: SettingsProps) {
   const id = useId();
   const [busy, setBusy] = useState(false);
@@ -259,6 +290,7 @@ export function Settings({ fields: f, set, rows, formId, errors }: SettingsProps
         </Field>
       </Section>
 
+      {rows.some((r) => r.question_type === "payment") && <PaymentSettings id={id} f={f} set={set} errors={errors} />}
       <Section title={tr("Coming back")} hint={tr("Nothing is kept for a person on an anonymous form, so these need a form that is not anonymous.")}>
         <label className="check-field">
           <input type="checkbox" checked={f.allow_save && !f.anonymous} disabled={f.anonymous} onChange={(e) => set({ allow_save: e.target.checked })} />

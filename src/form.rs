@@ -233,6 +233,10 @@ fn settings_errors(v: &FormView) -> Vec<FieldError> {
         }
         _ => {}
     }
+    // A payment is for what was sent: nothing may change it after it was paid for.
+    if v.def.payment().is_some() && matches!(v.text("allow_edit"), Some("Until Closed" | "For Days")) {
+        e.push(FieldError::new("allow_edit", "a response with a payment cannot be changed after sending: what was paid for would change"));
+    }
     // A signature is the respondent's: it needs their address, and nothing may change what they signed.
     if v.def.signature().is_some() {
         if v.anonymous {
@@ -452,6 +456,18 @@ impl DocHook for FormHook {
         let mut errors = view.def_errors.clone();
         errors.extend(settings_errors(&view));
         errors.extend(crate::lang::check(&view));
+        if view.status == "Published" && view.def.payment().is_some() {
+            match crate::payments::unavailable(hc.ctx, &view) {
+                Some(why) => errors.push(FieldError::new("questions", why)),
+                // Publishing, and every save of a published form, reads the account: a setup mistake is the owner's to see.
+                None => {
+                    let sys = crate::engine_of(hc.ctx);
+                    if let Some(why) = crate::payments::account_problem(hc.kernel, &sys, hc.tx, &view).await? {
+                        errors.push(FieldError::new("fpay_account", why));
+                    }
+                }
+            }
+        }
         if view.status == "Published" && view.def.signature().is_some() {
             errors.extend(crate::signature::unavailable(hc.kernel, hc.ctx).map(|why| FieldError::new("questions", why)));
         }
@@ -478,11 +494,6 @@ impl DocHook for FormHook {
                 }
                 _ => {}
             }
-        }
-        if let Some(check) = s(doc, "extra_check")
-            && crate::guard::find(check).is_none()
-        {
-            errors.push(FieldError::new("extra_check", format!("this server has no check named {check}")));
         }
         errors.extend(mapping::check(&hc.ctx.schema, &view.def, &view.hidden_keys(), s(doc, "target_entity"), &mapping::rows(doc)));
         if let Some(slug) = s(doc, "slug") {
@@ -654,6 +665,14 @@ impl DocHook for FormHook {
             hc.kernel.delete_tx(&elevated(hc.ctx), hc.tx, "Embedding", id, None).await?;
         }
         Ok(())
+    }
+
+    /// A collection action has no record: the operation that opens a form by its slug (`api.rs`).
+    async fn collection(&self, hc: &mut HookCtx<'_>, name: &str, params: &Value) -> Result<Option<Value>> {
+        Ok(match name {
+            "open" => Some(crate::api::open(hc, params).await?),
+            _ => None,
+        })
     }
 
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {

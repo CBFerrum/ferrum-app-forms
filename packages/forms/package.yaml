@@ -1,5 +1,5 @@
 package: forms
-version: 0.2.3
+version: 0.2.4
 label: Forms and Surveys
 description: Form and survey builder with public links, conditional logic, validations, file uploads, record creation from responses, quizzes, NPS and analytics
 depends: [core]
@@ -36,6 +36,12 @@ roles:
       - {entity: FormResponse, read: true, write: true, delete: true, export: true, if_owner: true}
       - {entity: FormTemplate, read: true}
       - {entity: FormInvitation, read: true, write: true, if_owner: true}
+  - name: Forms Visitor
+    description: "What anyone on the internet may do with a form through its operations: open a published public form, and send answers to it."
+    visitor: true
+    permissions:
+      - {entity: Form, actions: [open]}
+      - {entity: FormResponse, actions: [submit_answers]}
 handover:
   - {entity: Form, field: owner, where: {status: [Draft, Published]}}
   - {entity: FormResponse, field: form_owner, where: {status: New}}
@@ -153,6 +159,48 @@ seed:
         questions:
           - {key: effort, label: How easy was it to get what you needed?, question_type: rating, required: true, max_value: "5"}
           - {key: comment, label: What would have made it easier?, question_type: long_text}
+      - template_name: IT support satisfaction (CSAT)
+        kind: Survey
+        description: One score for a resolved request, and what would have made it better.
+        survey_metric: CSAT
+        metric_question: satisfaction
+        confirmation_message: Thank you. Your answer goes to the service desk.
+        questions:
+          - {key: satisfaction, label: How satisfied are you with how your request was handled?, question_type: rating, required: true, max_value: "5"}
+          - {key: better, label: What would have made it better?, question_type: long_text}
+      - template_name: Appointment feedback
+        kind: Survey
+        description: How the appointment went, for the guest of a booking.
+        survey_metric: CSAT
+        metric_question: satisfaction
+        confirmation_message: Thank you for your feedback.
+        questions:
+          - {key: satisfaction, label: How was your appointment?, question_type: rating, required: true, max_value: "5"}
+          - {key: on_time, label: Did it start on time?, question_type: select, options: ["Yes", "No"]}
+          - {key: comments, label: Anything you would like us to know?, question_type: long_text}
+      - template_name: Course evaluation
+        kind: Survey
+        description: What a learner thought of a course they finished.
+        survey_metric: CSAT
+        metric_question: overall
+        confirmation_message: Thank you. Your evaluation helps improve the course.
+        questions:
+          - {key: overall, label: "Overall, how would you rate this course?", question_type: rating, required: true, max_value: "5"}
+          - {key: content, label: The content was clear and well organised, question_type: likert, required: true}
+          - {key: pace, label: The pace was, question_type: select, options: [Too slow, About right, Too fast]}
+          - {key: useful, label: What was most useful?, question_type: long_text}
+          - {key: improve, label: What should change?, question_type: long_text}
+      - template_name: Site visit inspection
+        kind: Form
+        description: A checklist with readings a technician fills in at a job, with a follow-up asked for when something fails.
+        confirmation_message: The inspection is recorded.
+        questions:
+          - {key: condition, label: Overall condition, question_type: select, required: true, options: [Good, Needs attention, Unsafe]}
+          - {key: reading, label: Reading, question_type: decimal}
+          - {key: reading_unit, label: Unit of the reading, question_type: short_text}
+          - {key: fault_found, label: What is wrong?, question_type: long_text, visible_if: "answers.condition != 'Good'"}
+          - {key: photo, label: Photo, question_type: file}
+          - {key: follow_up, label: A follow-up visit is needed, question_type: checkbox}
       - template_name: Employee engagement (anonymous)
         kind: Survey
         description: Short pulse questions for a team. Nothing ties an answer to a person; results show only groups of five or more.

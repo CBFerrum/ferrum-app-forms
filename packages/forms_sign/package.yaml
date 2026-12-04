@@ -1,10 +1,10 @@
 package: forms_sign
-version: 0.1.0
+version: 0.1.1
 label: Forms signature question
 description: A signature question in a form - the respondent signs their answers through Sign, and nothing follows the response (its record, its notices) until they have.
 depends: [forms, sign]
 # Sign's operations it calls through the platform's gate (src/signature.rs), at the versions it was built for.
 uses:
   - {capability: sign.sign_request.create, version: "^0.3"}
-  - {capability: sign.sign_request.signing_link, version: "^0.3"}
+  - {capability: sign.sign_request.signing_link, version: ">=0.3.8, <0.4"}
   - {capability: sign.sign_request.void, version: "^0.3"}

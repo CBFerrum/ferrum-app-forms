@@ -23,6 +23,8 @@ export interface FieldProps {
   /** A single choice was made: one question at a time moves on. */
   onPick?: () => void;
   zone: string;
+  /** payment: the currency its amount is asked in. */
+  currency?: string | null;
 }
 
 const text = (v: Raw): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -516,6 +518,18 @@ function Signature({ q }: { q: PQuestion }) {
   );
 }
 
+/** A payment question: what they will pay after sending, nothing to fill in here. */
+function Payment({ q, computed, currency }: { q: PQuestion; computed?: string; currency?: string | null }) {
+  const amount = q.amount_question ? computed : q.amount;
+  return (
+    <div className="fr-statement fr-payment">
+      <h3>{isolate(q.label)}</h3>
+      {q.help_text && <p>{isolate(q.help_text)}</p>}
+      <p className="fr-hint">{amount ? tr("You pay {amount} {currency} after sending.", { amount: isolate(amount), currency: isolate(currency ?? "") }) : tr("You pay after sending.")}</p>
+    </div>
+  );
+}
+
 /** A calculation's running total, read only: worked out from the answers before it. */
 function Calculated({ q, id, computed }: FieldProps) {
   if (q.show_to_respondent === false) return null;
@@ -538,6 +552,8 @@ export function Field(props: FieldProps) {
       return <Statement q={props.q} />;
     case "signature":
       return <Signature q={props.q} />;
+    case "payment":
+      return <Payment q={props.q} computed={props.computed} currency={props.currency} />;
     case "page_break":
     case "ending":
       return null;

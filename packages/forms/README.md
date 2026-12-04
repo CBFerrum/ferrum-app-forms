@@ -311,6 +311,18 @@ Ferrum (people, agents, API keys, exports, reports, the audit trail); it does no
 or the servers' logs, where the claim and the response are written by one transaction and request logs carry times. Free-text
 answers can identify their writer.
 
+## Operations for a custom front end
+
+`forms.form.open` (`slug`, `language`) answers a published public form as its link shows it, with a `session`; and
+`forms.form_response.submit_answers` (`form`, `session`, `answers`, `hidden`, `work`) sends answers to it with the page's own checks.
+Both are for anyone (the role Forms Visitor, a guard, a rate per address); a draft, closed or internal form is not found.
+
+## A payment question
+
+With the connector `forms_payments` (Payments installed) a form may end with a `payment` question: `amount`, or `amount_question`
+(an earlier calculated question), and the form's `fpay_account` and `payment_minutes`. `FormResponse` carries `payment_status`
+(Pending, Paid, Failed, Expired), `payment_amount`, `payment_currency` and `payment_ref`. The receipt carries `pay_url`.
+
 ## After a response
 
 When a response commits, an outbox sink (at least once, idempotent: claimed in the same

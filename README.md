@@ -7,7 +7,7 @@
 
 <br>
 
-[![Version](https://img.shields.io/badge/version-0.10.0-30a67d?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.11.0-30a67d?style=flat-square)](CHANGELOG.md)
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue?style=flat-square)](LICENSE)
 [![Ferrum platform](https://img.shields.io/badge/runs%20on-Ferrum-2f5bea?style=flat-square)](https://github.com/CBFerrum/Ferrum)
 [![CI](https://github.com/CBFerrum/ferrum-app-forms/actions/workflows/ci.yml/badge.svg)](https://github.com/CBFerrum/ferrum-app-forms/actions/workflows/ci.yml)
@@ -38,7 +38,7 @@ Ferrum Forms is for teams that collect information from customers, applicants, m
 
 | | |
 |---|---|
-| 📦 **Version** | 0.10.0 |
+| 📦 **Version** | 0.11.0 |
 | 🖥️ **Kind** | Its own interface at `/forms/` (builder, results) and a respondent page at `/forms/f/{workspace}/{form}`, with Ferrum's records screens for the rest |
 | ➕ **What it adds** | 6 entities in one package (Form, Form Question, Form Field Map, Form Notify User, Form Response, Forms Settings), 2 roles, 3 reports, a launcher app, a Create menu entry, an assistant |
 | 🧱 **Depends on** | The platform's `core` package. Nothing else is required |
@@ -147,7 +147,6 @@ Ferrum Forms is for teams that collect information from customers, applicants, m
 - **Honeypot and minimum fill time.** A hidden field real people leave empty, and responses sent sooner after opening than a limit (3 seconds by default) are kept as spam.
 - **Rate limit.** A limit on responses per hour (30 by default), set in Forms Settings.
 - **Proof of work.** An optional small computation the respondent's browser does before sending (18 bits by default), per form.
-- **Your own check.** A plug-in point (`guard::Check` and `guard::register`) for an extra check such as a captcha provider.
 - **Spam is held, not lost.** Responses marked as spam stay for 30 days (a setting), free the respondent's one-response claim, and get no notifications, no autoresponse and no record until they are marked "not spam".
 
 ### 🔐 Privacy, roles and languages
@@ -245,7 +244,6 @@ Nobody creates, edits or imports responses through the generic API, so every res
 | Mail (Comms) | Owner and recipient emails and the autoresponse are Communications | The Mail app, or the server's own mailer |
 | Webhooks and automations | Response events reach them through the outbox | Platform webhooks |
 | Respondent page | A public link or a signed-in internal link | A public URL |
-| Plug-in checks | `guard::Check` for captcha-like extra checks | A developer |
 
 ## 📊 How it compares
 
@@ -262,7 +260,7 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 | NPS, rating, Likert, matrix and ranking | ✅ | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | File uploads | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Calculated fields and running totals | ✅ | ❌ | ❌ | ✅ | ✅ | 🟡 | ✅ |
-| Payment and signature questions | ❌ | ❌ | ❌ | ✅ | ✅ | 🟡 | ❌ |
+| Payment and signature questions | ✅ | ❌ | ❌ | ✅ | ✅ | 🟡 | ❌ |
 | Public link, no sign-in | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Limit to signed-in people of your organisation | ✅ | ✅ | ✅ | 🟡 | 🟡 | 🟡 | 🟡 |
 | Opening and closing times, response limit | ✅ | 🟡 | 🟡 | ✅ | ✅ | ✅ | ✅ |
@@ -289,10 +287,10 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 | Open source | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
 | No per-response or per-seat fee | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
 
-¹ Honeypot, a minimum fill time, a rate limit and an optional proof of work are built in. There is no captcha yet, but a developer can plug one in.
+¹ Honeypot, a minimum fill time, a rate limit and an optional proof of work are built in. There is no captcha yet; the proof of work is the platform's own (`ferrum_kernel::guard`).
 ² What was typed is kept in the browser tab while it is open; it is not saved on the server, so it is lost when the tab is closed.
 ³ One accent colour, a logo and the page or one-question layout.
-⁴ A blank form, a contact form, an event registration, a feedback survey and a quiz.
+⁴ A blank form, a contact form, an event registration, a feedback survey and a quiz, an NPS, a CSAT and a CES survey, an anonymous engagement survey, and starting points for the surveys other apps send: IT support satisfaction, appointment feedback, a course evaluation and a site visit inspection.
 ⁵ Response events reach webhooks and automations through the platform's outbox; there is no built-in outbound HTTP step or connector library yet.
 
 ### 🏆 Where Forms stands out
@@ -308,7 +306,6 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 
 - 🌐 Embedding a form in another site, custom domains and short links.
 - 🎨 Deeper themes, cover images and custom styles.
-- 💳 The payment question.
 - 🌍 Forms translated question by question for respondents.
 - 💾 Saving a partial response on the server so people can resume.
 - 📈 Cross-tabs and segmenting results by an answer, and direct export to spreadsheets.
@@ -321,6 +318,7 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 
 ### ✅ Recently shipped
 
+- [x] **0.11.0**: A payment question through Payments, the way back after signing, the platform's proof of work, four more starting points for surveys, and two operations for a custom front end.
 - [x] **0.10.0**: A signature question: the respondent signs their answers through Sign, and nothing follows the response until they have.
 - [x] **0.9.0**: Calculated answers, forward jumps, endings and piping; drafts kept on the server and a link to finish; respondents change a response by its link; forms in several languages; filters, cross-tabs and spreadsheets with an anonymity minimum; surveys other apps send, with invitations and the answered event.
 - [x] **0.8.1**: Answers and a link's unsigned values never set a link, an owner, a read-only or a grouped field of the record a form makes.
@@ -360,7 +358,6 @@ Forms is compared with Google Forms, Microsoft Forms, Typeform, Jotform, SurveyM
 
 ### 🔭 Later
 
-- [ ] Payments through the Commerce payment connector.
 - [ ] Randomised options and question order, and quotas by answer.
 - [ ] A retention schedule for responses and consent text.
 - [ ] Notifications routed by answer and richer autoresponses with the answers or a PDF copy.
@@ -444,7 +441,7 @@ CHANGELOG.md          what changed in each version
 
 ## 📜 Changelog
 
-Every release is described in [CHANGELOG.md](CHANGELOG.md). The latest is **0.10.0**.
+Every release is described in [CHANGELOG.md](CHANGELOG.md). The latest is **0.11.0**.
 
 ## 🤝 Contributing
 
