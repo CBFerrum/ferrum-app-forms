@@ -1069,7 +1069,7 @@ impl DocHook for ResponseHook {
         })
     }
 
-    async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
+    async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
         let rid = id(doc, "id").ok_or_else(|| Error::internal("response without id"))?;
         let status = s(doc, "status").unwrap_or("New");
         match name {

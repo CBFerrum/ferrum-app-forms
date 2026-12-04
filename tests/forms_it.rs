@@ -2670,10 +2670,12 @@ fn dec(v: &Value) -> rust_decimal::Decimal {
 }
 
 /// A person at a screen, as people who decide on money are.
+/// A person at a screen who has just confirmed it is them (Payments asks a step-up for its money decisions).
 async fn at_screen(k: &Kernel, ctx: &Ctx) -> Ctx {
     use ferrum_kernel::zones::{Credential, Entry, Placed, Zones};
     let entry = Arc::new(Entry { zones: Arc::new(Zones::default()), placed: Placed::Nowhere, address: "10.1.2.3".into(), credential: Credential::Cookie });
-    k.request_ctx_as(ctx.tenant, ctx.user, None, ctx.request_id.clone(), &entry, true).await.expect("at a screen")
+    let c = k.request_ctx_as(ctx.tenant, ctx.user, None, ctx.request_id.clone(), &entry, true).await.expect("at a screen");
+    Ctx { proof: ferrum_kernel::controls::Proof::Person { at: Some(chrono::Utc::now()), staff: true }, ..c }
 }
 
 /// Every job due, taking only rows no other runner holds.
